@@ -111,3 +111,8 @@ Add to your client's `mcpServers` JSON configuration:
 
 - **Antigravity**: Disable or uninstall from the Customizations page, or remove `~/.gemini/config/plugins/ai-cli-bridge`.
 - **Other CLIs / Clients**: Remove the `ai-cli-bridge` MCP entry (e.g. `claude mcp remove ai-cli-bridge` / `codex mcp remove ai-cli-bridge`) and delete the cloned folder.
+
+## License
+
+[MIT](./LICENSE)
+
