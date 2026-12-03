@@ -1,6 +1,8 @@
-# AI CLI Bridge Plugin
+# AI CLI Bridge
 
-A zero-dependency Antigravity plugin and standard MCP stdio server that bridges installed AI CLIs and local Ollama:
+A zero-dependency standard MCP stdio server (and Antigravity plugin) that bridges installed AI CLIs and local Ollama for single queries, parallel multi-model comparison, and session resume.
+
+## Supported Backends
 
 - **Cloud-backed CLIs** (prompts and optional workspace context are sent to each CLI's configured provider):
   - `claude` (Claude Code)
@@ -10,44 +12,93 @@ A zero-dependency Antigravity plugin and standard MCP stdio server that bridges 
   - `opencode` (OpenCode CLI)
   - `grok` (Grok Build CLI)
 - **Local inference**:
-  - `ollama` (Local Ollama loopback HTTP API, default official `qwen3.5:9b`; enforces official models without `/` prefix and local size cap <= 6.6 GB)
+  - `ollama` (Local Ollama loopback HTTP API, default official `qwen3.5:9b`; enforces official models without `/` prefix and local size cap `<= 6.6 GB`)
 
 ## Features
 
-- **Zero external dependencies**: Pure Node.js standard library (`server/index.mjs`).
-- **Safe by default**: `read-only` permission mode unless `workspace-write` or `full-access` is explicitly requested; strict argument validation against shell metacharacters.
+- **Zero external dependencies**: Pure Node.js standard library (`server/index.mjs`, requires Node.js >= 18, no `npm install`).
+- **Safe by default**: `read-only` permission mode unless `workspace-write` or `full-access` is explicitly requested; strict argument validation against shell/option injection.
 - **4 MCP Tools**:
   - `list_clis`: Detect installed CLIs and paths.
   - `check_cli`: Verify a specific CLI with `--version`.
   - `ask_cli`: Run a single non-interactive prompt (supports `model`, `cwd`, `permission_mode`, `session_id`, `timeout_ms`).
   - `compare_clis`: Query 2–7 CLIs in parallel (`Promise.allSettled`) for cross-checking or code review.
 
+---
+
 ## Installation
 
-### Antigravity Plugin
+### 1. Antigravity (Full Plugin: MCP + Skill + Rules)
 
-Clone into your Antigravity plugins directory:
+Clone directly into Antigravity's plugins directory (Antigravity automatically discovers `plugin.json` and launches `server/index.mjs` from the plugin root):
 
+**macOS / Linux:**
 ```bash
-git clone https://github.com/linuxlemon256/ai-cli-bridge ~/.gemini/config/plugins/ai-cli-bridge
+git clone https://github.com/linuxlemon256/ai-cli-bridge.git ~/.gemini/config/plugins/ai-cli-bridge
 ```
 
-Antigravity automatically launches `mcp_config.json` with `cwd` set to the plugin root (`node server/index.mjs`).
+**Windows (PowerShell):**
+```powershell
+git clone https://github.com/linuxlemon256/ai-cli-bridge.git "$HOME\.gemini\config\plugins\ai-cli-bridge"
+```
 
-### Other MCP Clients (Claude Code, Codex, Cursor, etc.)
+---
 
-Register `server/index.mjs` using its **absolute path** in your client's `mcpServers` config:
+### 2. Other AI CLIs & MCP Clients (Standalone MCP Server)
 
+First, clone the repository to any permanent directory on your machine (no `.gemini` folder required):
+
+```bash
+git clone https://github.com/linuxlemon256/ai-cli-bridge.git ~/tools/ai-cli-bridge
+```
+
+Replace `/path/to/ai-cli-bridge/server/index.mjs` below with your actual absolute path (e.g. `C:/tools/ai-cli-bridge/server/index.mjs` on Windows).
+
+#### Claude Code
+```bash
+claude mcp add ai-cli-bridge -- node /path/to/ai-cli-bridge/server/index.mjs
+```
+
+#### Codex CLI
+```bash
+codex mcp add ai-cli-bridge -- node /path/to/ai-cli-bridge/server/index.mjs
+```
+
+#### Gemini CLI
+```bash
+gemini mcp add ai-cli-bridge node /path/to/ai-cli-bridge/server/index.mjs
+```
+
+#### OpenCode
+Add to your `opencode.json`:
+```json
+{
+  "mcp": {
+    "ai-cli-bridge": {
+      "type": "local",
+      "command": ["node", "/path/to/ai-cli-bridge/server/index.mjs"],
+      "enabled": true
+    }
+  }
+}
+```
+
+#### Grok Build CLI / dsh-tui / Cursor / Claude Desktop / Windsurf / Any Standard MCP Client
+Add to your client's `mcpServers` JSON configuration:
 ```json
 {
   "mcpServers": {
     "ai-cli-bridge": {
       "command": "node",
-      "args": ["/absolute/path/to/ai-cli-bridge/server/index.mjs"]
+      "args": ["/path/to/ai-cli-bridge/server/index.mjs"]
     }
   }
 }
 ```
+
+> **Tip (Avoid Self-Recursion):** When registering `ai-cli-bridge` inside a CLI (for example, Claude Code), use it to call *other* backends (`codex`, `gemini`, `ollama`, etc.) rather than invoking itself recursively.
+
+---
 
 ## Security & Data Boundaries
 
@@ -58,4 +109,5 @@ Register `server/index.mjs` using its **absolute path** in your client's `mcpSer
 
 ## Uninstall
 
-Disable or uninstall this plugin from Antigravity's Customizations page, or remove the plugin folder directly.
+- **Antigravity**: Disable or uninstall from the Customizations page, or remove `~/.gemini/config/plugins/ai-cli-bridge`.
+- **Other CLIs / Clients**: Remove the `ai-cli-bridge` MCP entry (e.g. `claude mcp remove ai-cli-bridge` / `codex mcp remove ai-cli-bridge`) and delete the cloned folder.
