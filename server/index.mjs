@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * ai-cli-bridge MCP Server (Zero-dependency Node.js stdio JSON-RPC 2.0)
+ * ai-cli-bridge MCP Server (Zero-dependency Node.js JSON-RPC 2.0)
  *
  * Bridges Antigravity to locally installed AI CLIs:
  *   claude, codex, gemini, dsh-tui, opencode, grok
  *
- * All protocol messages use newline-delimited JSON-RPC 2.0 on stdin/stdout.
+ * Supports newline-delimited stdio and Streamable HTTP.
  * Diagnostic logs are strictly written to stderr.
  */
 
@@ -14,8 +14,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import http from "node:http";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1097,12 +1099,11 @@ function sendMessage(msg) {
 
 async function handleRequest(req) {
   if (!req || typeof req !== "object" || Array.isArray(req) || typeof req.method !== "string") {
-    sendMessage({
+    return {
       jsonrpc: "2.0",
       id: req && typeof req === "object" && "id" in req ? req.id : null,
       error: { code: -32600, message: "Invalid Request" },
-    });
-    return;
+    };
   }
 
   const { id, method, params } = req;
@@ -1118,7 +1119,7 @@ async function handleRequest(req) {
       const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(requested)
         ? requested
         : "2024-11-05";
-      sendMessage({
+      return {
         jsonrpc: "2.0",
         id,
         result: {
@@ -1131,74 +1132,213 @@ async function handleRequest(req) {
             version: SERVER_VERSION,
           },
         },
-      });
-      return;
+      };
     }
 
     if (method === "ping") {
-      sendMessage({ jsonrpc: "2.0", id, result: {} });
-      return;
+      return { jsonrpc: "2.0", id, result: {} };
     }
 
     if (method === "tools/list") {
-      sendMessage({
-        jsonrpc: "2.0",
-        id,
-        result: { tools: TOOLS },
-      });
-      return;
+      return { jsonrpc: "2.0", id, result: { tools: TOOLS } };
     }
 
     if (method === "tools/call") {
       const result = await handleToolCall(params?.name, params?.arguments);
-      sendMessage({
-        jsonrpc: "2.0",
-        id,
-        result,
-      });
-      return;
+      return { jsonrpc: "2.0", id, result };
     }
 
-    sendMessage({
+    return {
       jsonrpc: "2.0",
       id,
       error: { code: -32601, message: `Method not found: ${method}` },
-    });
+    };
   } catch (err) {
     const code = typeof err?.code === "number" ? err.code : -32603;
     const message = err?.message || String(err);
-    sendMessage({
+    return {
       jsonrpc: "2.0",
       id,
       error: { code, message },
-    });
+    };
   }
 }
 
-const rl = readline.createInterface({
-  input: process.stdin,
-  crlfDelay: Infinity,
-});
+function startStdio() {
+  const rl = readline.createInterface({
+    input: process.stdin,
+    crlfDelay: Infinity,
+  });
 
-rl.on("line", (line) => {
-  const trimmed = line.trim();
-  if (!trimmed) return;
-  let req;
-  try {
-    req = JSON.parse(trimmed);
-  } catch (err) {
-    logErr(`Invalid JSON on stdin: ${err.message}`);
-    sendMessage({
-      jsonrpc: "2.0",
-      id: null,
-      error: { code: -32700, message: "Parse error" },
+  rl.on("line", (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let req;
+    try {
+      req = JSON.parse(trimmed);
+    } catch (err) {
+      logErr(`Invalid JSON on stdin: ${err.message}`);
+      sendMessage(rpcError(-32700, "Parse error"));
+      return;
+    }
+    handleRequest(req)
+      .then((response) => {
+        if (response !== undefined) sendMessage(response);
+      })
+      .catch((err) => {
+        logErr(`Unhandled error: ${err?.stack || err}`);
+      });
+  });
+
+  process.on("SIGINT", () => process.exit(0));
+  process.on("SIGTERM", () => process.exit(0));
+}
+
+const HTTP_BODY_LIMIT = 1024 * 1024;
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
+
+function rpcError(code, message) {
+  return { jsonrpc: "2.0", id: null, error: { code, message } };
+}
+
+function sendJson(response, status, body) {
+  response.writeHead(status, { "Content-Type": "application/json" });
+  response.end(JSON.stringify(body));
+}
+
+function isAllowedOrigin(origin) {
+  const match = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::(\d+))?$/i.exec(origin);
+  return match !== null && Number(match[1] ?? 0) <= 65535;
+}
+
+function tokenDigest(token) {
+  return crypto.createHash("sha256").update(token).digest();
+}
+
+async function handleHttpRequest(request, response, expectedToken) {
+  const { origin, authorization } = request.headers;
+  if (origin !== undefined && !isAllowedOrigin(origin)) {
+    return sendJson(response, 403, { error: "Origin is not allowed" });
+  }
+  if (expectedToken) {
+    const token = /^Bearer ([^\s]+)$/i.exec(authorization ?? "")?.[1];
+    if (!token || !crypto.timingSafeEqual(tokenDigest(token), expectedToken)) {
+      response.setHeader("WWW-Authenticate", "Bearer");
+      return sendJson(response, 401, { error: "Bearer token required" });
+    }
+  }
+
+  const pathname = request.url.split("?", 1)[0];
+  if (pathname !== "/healthz" && pathname !== "/mcp") {
+    return sendJson(response, 404, { error: "Not found" });
+  }
+  const allowedMethod = pathname === "/healthz" ? "GET" : "POST";
+  if (request.method !== allowedMethod) {
+    response.setHeader("Allow", allowedMethod);
+    return sendJson(response, 405, { error: "Method not allowed" });
+  }
+  if (pathname === "/healthz") {
+    return sendJson(response, 200, {
+      ok: true,
+      name: SERVER_NAME,
+      version: SERVER_VERSION,
+      transport: "http",
     });
+  }
+
+  const rejectOversizedBody = () => {
+    response.setHeader("Connection", "close");
+    sendJson(response, 413, { error: "Request body exceeds 1 MB" });
+  };
+  if (Number(request.headers["content-length"]) > HTTP_BODY_LIMIT) {
+    return rejectOversizedBody();
+  }
+
+  const chunks = [];
+  let size = 0;
+  // Keep the socket open long enough to write the 413 response.
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > HTTP_BODY_LIMIT) return rejectOversizedBody();
+    chunks.push(chunk);
+  }
+
+  let message;
+  try {
+    message = JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
+  } catch {
+    return sendJson(response, 400, rpcError(-32700, "Parse error"));
+  }
+  if (!message || Array.isArray(message) || message.jsonrpc !== "2.0"
+      || typeof message.method !== "string"
+      || (Object.hasOwn(message, "id") && typeof message.id !== "string"
+        && !Number.isFinite(message.id))) {
+    return sendJson(response, 400, rpcError(-32600, "Invalid Request"));
+  }
+
+  const result = await handleRequest(message);
+  if (result === undefined) {
+    response.writeHead(202).end();
     return;
   }
-  handleRequest(req).catch((err) => {
-    logErr(`Unhandled error: ${err?.stack || err}`);
-  });
-});
+  sendJson(response, 200, result);
+}
 
-process.on("SIGINT", () => process.exit(0));
-process.on("SIGTERM", () => process.exit(0));
+function startHttp(args) {
+  const { values } = parseArgs({
+    args,
+    options: {
+      http: { type: "boolean" },
+      host: { type: "string", default: "127.0.0.1" },
+      port: { type: "string", default: "3845" },
+    },
+  });
+  const host = values.host.toLowerCase();
+  const port = Number(values.port);
+  if (!/^\d+$/.test(values.port) || port > 65535) {
+    throw new Error("--port must be an integer between 0 and 65535.");
+  }
+  if (!host || values.host !== values.host.trim()) {
+    throw new Error("--host must be a non-empty hostname or IP address.");
+  }
+  const token = process.env.AI_CLI_BRIDGE_HTTP_TOKEN;
+  if (!LOOPBACK_HOSTS.has(host) && !token) {
+    throw new Error("Set AI_CLI_BRIDGE_HTTP_TOKEN before binding to a non-loopback --host.");
+  }
+
+  const expectedToken = token ? tokenDigest(token) : null;
+  const server = http.createServer((request, response) => {
+    handleHttpRequest(request, response, expectedToken).catch((err) => {
+      if (request.destroyed || response.destroyed) return;
+      logErr(`HTTP request failed: ${err?.stack || err}`);
+      if (!response.headersSent) sendJson(response, 500, rpcError(-32603, "Internal error"));
+    });
+  });
+  server.on("error", (err) => {
+    logErr(`HTTP server error: ${err.message}`);
+    process.exitCode = 1;
+  });
+  server.listen(port, host === "localhost" ? "127.0.0.1" : host, () => {
+    const { address, family, port: boundPort } = server.address();
+    logErr(`HTTP MCP listening on http://${family === "IPv6" ? `[${address}]` : address}:${boundPort}/mcp`);
+  });
+
+  const shutdown = () => {
+    server.close();
+    server.closeIdleConnections();
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}
+
+const args = process.argv.slice(2);
+if (args.includes("--http") || process.env.AI_CLI_BRIDGE_TRANSPORT === "http") {
+  try {
+    startHttp(args);
+  } catch (err) {
+    logErr(`HTTP startup failed: ${err.message}`);
+    process.exitCode = 1;
+  }
+} else {
+  startStdio();
+}

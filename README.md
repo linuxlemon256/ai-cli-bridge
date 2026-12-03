@@ -1,6 +1,6 @@
 # AI CLI Bridge
 
-A zero-dependency standard MCP stdio server (and Antigravity plugin) that bridges installed AI CLIs and local Ollama for single queries, parallel multi-model comparison, and session resume.
+A zero-dependency MCP server (and Antigravity plugin) with stdio and Streamable HTTP transports. It bridges installed AI CLIs and local Ollama for single queries, parallel multi-model comparison, and session resume.
 
 ## Supported Backends
 
@@ -99,6 +99,36 @@ Add to your client's `mcpServers` JSON configuration:
 > **Tip (Avoid Self-Recursion):** When registering `ai-cli-bridge` inside a CLI (for example, Claude Code), use it to call *other* backends (`codex`, `gemini`, `ollama`, etc.) rather than invoking itself recursively.
 
 ---
+
+## HTTP MCP Mode
+
+From the project directory, start the server with:
+
+```sh
+node server/index.mjs --http
+```
+
+The default endpoint is `http://127.0.0.1:3845/mcp`. Use `--host` and `--port` to change the bind address and port. Setting `AI_CLI_BRIDGE_TRANSPORT=http` also enables HTTP mode. The endpoint accepts JSON-RPC via POST and returns JSON responses. Use `GET /healthz` to check the server.
+
+Set `AI_CLI_BRIDGE_HTTP_TOKEN` in the server environment to require `Authorization: Bearer <token>` on every request, including health checks. A token is required for non-loopback binds. For remote access, terminate HTTPS at a reverse proxy to protect the token and trust anyone you give it to with access to the bridge's tools.
+
+Example configuration for a client that accepts Streamable HTTP entries under `mcpServers`:
+
+```json
+{
+  "mcpServers": {
+    "ai-cli-bridge": {
+      "type": "http",
+      "url": "http://127.0.0.1:3845/mcp",
+      "headers": {
+        "Authorization": "Bearer YOUR_TOKEN"
+      }
+    }
+  }
+}
+```
+
+Replace `YOUR_TOKEN` with the configured token, or omit `headers` for a loopback server without a token.
 
 ## Security & Data Boundaries
 
