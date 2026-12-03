@@ -1,5 +1,7 @@
 # AI CLI Bridge
 
+English | [简体中文](./README.zh-CN.md)
+
 A zero-dependency MCP server (and Antigravity plugin) with stdio and Streamable HTTP transports. It bridges installed AI CLIs and local Ollama for single queries, parallel multi-model comparison, and session resume.
 
 ## Supported Backends
