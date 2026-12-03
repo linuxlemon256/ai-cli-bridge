@@ -25,7 +25,7 @@ const PLUGIN_ROOT = path.resolve(__dirname, "..");
 const TMP_DIR = path.join(os.tmpdir(), "ai-cli-bridge");
 
 const SERVER_NAME = "ai-cli-bridge";
-const SERVER_VERSION = "1.3.0";
+const SERVER_VERSION = "1.3.1";
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-03-26", "2024-11-05"];
 const DEFAULT_TIMEOUT_MS = 180_000;
 const MAX_TIMEOUT_MS = 600_000;
@@ -707,7 +707,7 @@ function buildInvocation(cli, { prompt, cwd, permissionMode, model, sessionId, t
     }
 
     case "agy": {
-      args.push("-p", "--output-format", "json", "--disable-slash-commands");
+      args.push("--output-format", "json", "--disable-slash-commands");
       if (mode === "read-only") {
         args.push("--mode", "plan");
       } else if (mode === "workspace-write") {
@@ -722,7 +722,7 @@ function buildInvocation(cli, { prompt, cwd, permissionMode, model, sessionId, t
         args.push("--resume", sessionId);
       }
       if (timeoutMs) args.push("--print-timeout", `${Math.ceil(timeoutMs / 1000)}s`);
-      stdinText = prompt;
+      args.push("-p", prompt);
       break;
     }
 
