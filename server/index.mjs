@@ -25,7 +25,7 @@ const PLUGIN_ROOT = path.resolve(__dirname, "..");
 const TMP_DIR = path.join(os.tmpdir(), "ai-cli-bridge");
 
 const SERVER_NAME = "ai-cli-bridge";
-const SERVER_VERSION = "1.3.1";
+const SERVER_VERSION = "1.4.0";
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-03-26", "2024-11-05"];
 const DEFAULT_TIMEOUT_MS = 180_000;
 const MAX_TIMEOUT_MS = 600_000;
