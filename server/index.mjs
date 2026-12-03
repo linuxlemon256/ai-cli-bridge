@@ -25,7 +25,7 @@ const PLUGIN_ROOT = path.resolve(__dirname, "..");
 const TMP_DIR = path.join(os.tmpdir(), "ai-cli-bridge");
 
 const SERVER_NAME = "ai-cli-bridge";
-const SERVER_VERSION = "1.1.0";
+const SERVER_VERSION = "1.2.0";
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-03-26", "2024-11-05"];
 const DEFAULT_TIMEOUT_MS = 180_000;
 const MAX_TIMEOUT_MS = 600_000;
@@ -39,7 +39,20 @@ const SAFE_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@#+-]{0,127}$/;
 const SAFE_SESSION_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const CMD_UNSAFE_RE = /[&|<>^%!\r\n]/;
 
-const SUPPORTED_CLIS = ["claude", "codex", "gemini", "dsh-tui", "opencode", "grok", "ollama"];
+const SUPPORTED_CLIS = [
+  "claude",
+  "codex",
+  "gemini",
+  "dsh-tui",
+  "opencode",
+  "grok",
+  "qodercn",
+  "minimax",
+  "kimi",
+  "copilot",
+  "codebuddy",
+  "ollama",
+];
 const PERMISSION_MODES = ["read-only", "workspace-write", "full-access"];
 
 function logErr(msg) {
@@ -111,6 +124,86 @@ function resolveCliBinary(cli) {
       if (fs.existsSync(p)) return p;
     }
     return findInPath(isWin ? ["grok.exe", "grok.cmd", "grok"] : ["grok"]);
+  }
+
+  if (cli === "qodercn") {
+    const preferred = isWin
+      ? [
+          path.join(homeDir, ".qoder-cn", "bin", "qoderclicn", "qoderclicn.exe"),
+          path.join(homeDir, ".qoder-cn", "entry", "qodercn.cmd"),
+          path.join(homeDir, ".qoder-cn", "entry", "qoder-cn.cmd"),
+        ]
+      : [
+          path.join(homeDir, ".qoder-cn", "bin", "qoderclicn", "qoderclicn"),
+          path.join(homeDir, ".qoder-cn", "entry", "qodercn"),
+        ];
+    for (const p of preferred) {
+      if (fs.existsSync(p)) return p;
+    }
+    const names = ["qodercn", "qoderclicn", "qodercli", "qoder"];
+    const dirs = [
+      npmDir,
+      path.join(homeDir, ".qoder-cn", "bin"),
+      path.join(homeDir, ".qodercn", "bin"),
+      path.join(homeDir, ".qoder", "bin"),
+      path.join(homeDir, ".local", "bin"),
+    ].filter(Boolean);
+    const exts = isWin ? [".exe", ".cmd", ""] : [""];
+    for (const dir of dirs) {
+      for (const name of names) {
+        for (const ext of exts) {
+          const p = path.join(dir, `${name}${ext}`);
+          if (fs.existsSync(p)) return p;
+        }
+      }
+    }
+    const pathCandidates = names.flatMap((n) => (isWin ? [`${n}.exe`, `${n}.cmd`, n] : [n]));
+    return findInPath(pathCandidates);
+  }
+
+  if (cli === "minimax") {
+    const preferred = isWin
+      ? [
+          path.join(homeDir, ".minimax-code", "mcode.cmd"),
+          path.join(homeDir, ".minimax-code", "mcode.exe"),
+        ]
+      : [
+          path.join(homeDir, ".minimax-code", "mcode"),
+          path.join(homeDir, ".local", "bin", "mcode"),
+        ];
+    for (const p of preferred) {
+      if (fs.existsSync(p)) return p;
+    }
+    return findInPath(isWin ? ["mcode.exe", "mcode.cmd", "mcode"] : ["mcode"]);
+  }
+
+  if (cli === "kimi") {
+    const preferred = isWin
+      ? [
+          path.join(homeDir, ".kimi-code", "bin", "kimi.exe"),
+          path.join(homeDir, ".kimi-code", "bin", "kimi.cmd"),
+        ]
+      : [
+          path.join(homeDir, ".kimi-code", "bin", "kimi"),
+          path.join(homeDir, ".local", "bin", "kimi"),
+        ];
+    for (const p of preferred) {
+      if (fs.existsSync(p)) return p;
+    }
+    return findInPath(isWin ? ["kimi.exe", "kimi.cmd", "kimi"] : ["kimi"]);
+  }
+
+  if (cli === "codebuddy") {
+    const names = ["codebuddy", "cbc"];
+    if (isWin && npmDir) {
+      for (const n of names) {
+        const cmdPath = path.join(npmDir, `${n}.cmd`);
+        if (fs.existsSync(cmdPath)) return cmdPath;
+        const exePath = path.join(npmDir, `${n}.exe`);
+        if (fs.existsSync(exePath)) return exePath;
+      }
+    }
+    return findInPath(names.flatMap((n) => (isWin ? [`${n}.exe`, `${n}.cmd`, n] : [n])));
   }
 
   if (cli === "ollama") {
@@ -512,6 +605,88 @@ function buildInvocation(cli, { prompt, cwd, permissionMode, model, sessionId, t
       break;
     }
 
+    case "qodercn": {
+      args.push("-p", "--output-format", "json");
+      if (mode === "workspace-write" || mode === "full-access") {
+        args.push("--yolo");
+      }
+      if (model) args.push("--model", model);
+      if (sessionId === "latest") {
+        args.push("-c");
+      } else if (sessionId) {
+        args.push("--resume", sessionId);
+      }
+      stdinText = prompt;
+      break;
+    }
+
+    case "minimax": {
+      args.push("exec", "--input", "-");
+      if (mode === "read-only") {
+        args.push("--permission", "off");
+      } else if (mode === "workspace-write") {
+        args.push("--permission", "smart");
+      } else if (mode === "full-access") {
+        args.push("--permission", "full");
+      }
+      if (cwd) args.push("--cwd", cwd);
+      if (model) args.push("--model", model);
+      if (sessionId === "latest") {
+        args.push("--continue");
+      } else if (sessionId) {
+        args.push("--session", sessionId);
+      }
+      if (timeoutMs) args.push("--timeout", `${Math.ceil(timeoutMs / 1000)}s`);
+      stdinText = prompt;
+      break;
+    }
+
+    case "kimi": {
+      args.push("-p", prompt, "--output-format", "text");
+      if (mode === "read-only") {
+        args.push("--plan");
+      } else if (mode === "workspace-write") {
+        args.push("-y");
+      } else if (mode === "full-access") {
+        args.push("--auto");
+      }
+      if (model) args.push("-m", model);
+      if (sessionId === "latest") {
+        args.push("-c");
+      } else if (sessionId) {
+        args.push("-S", sessionId);
+      }
+      break;
+    }
+
+    case "copilot": {
+      // Pipe prompt via stdin without -p (per Copilot CLI docs, piped stdin is ignored if -p is set)
+      args.push("-s");
+      if (mode === "workspace-write") {
+        args.push("--allow-all-tools");
+      } else if (mode === "full-access") {
+        args.push("--yolo");
+      }
+      if (model) args.push("--model", model);
+      stdinText = prompt;
+      break;
+    }
+
+    case "codebuddy": {
+      args.push("-p", "--output-format", "json");
+      if (mode === "workspace-write" || mode === "full-access") {
+        args.push("-y");
+      }
+      if (model) args.push("--model", model);
+      if (sessionId === "latest") {
+        args.push("-c");
+      } else if (sessionId) {
+        args.push("--resume", sessionId);
+      }
+      stdinText = prompt;
+      break;
+    }
+
     default:
       throw new Error(`Unsupported CLI: ${cli}`);
   }
@@ -881,7 +1056,7 @@ const TOOLS = [
   {
     name: "list_clis",
     description:
-      "List all 7 supported local AI CLIs (claude, codex, gemini, dsh-tui, opencode, grok, ollama), their resolved executable paths, and installation status.",
+      "List all 12 supported local AI CLIs (claude, codex, gemini, dsh-tui, opencode, grok, qodercn, minimax, kimi, copilot, codebuddy, ollama), their resolved executable paths, and installation status.",
     inputSchema: {
       type: "object",
       properties: {
@@ -913,7 +1088,7 @@ const TOOLS = [
   {
     name: "ask_cli",
     description:
-      "Run a single non-interactive prompt against one local AI CLI (claude, codex, gemini, dsh-tui, opencode, grok, or ollama). Defaults to read-only mode; ollama defaults to official qwen3.5:9b.",
+      "Run a single non-interactive prompt against one local AI CLI (claude, codex, gemini, dsh-tui, opencode, grok, qodercn, minimax, kimi, copilot, codebuddy, or ollama). Defaults to read-only mode; ollama defaults to official qwen3.5:9b.",
     inputSchema: {
       type: "object",
       properties: {
@@ -961,7 +1136,7 @@ const TOOLS = [
   {
     name: "compare_clis",
     description:
-      "Run the same prompt across 2 to 7 local AI CLIs in parallel for cross-checking, code review, or multi-model comparison.",
+      "Run the same prompt across 2 to 12 local AI CLIs in parallel for cross-checking, code review, or multi-model comparison.",
     inputSchema: {
       type: "object",
       properties: {
@@ -969,7 +1144,7 @@ const TOOLS = [
           type: "array",
           items: { type: "string", enum: SUPPORTED_CLIS },
           minItems: 2,
-          maxItems: 7,
+          maxItems: 12,
           description: "List of 2 to 6 CLIs to query in parallel.",
         },
         prompt: {
@@ -1013,7 +1188,7 @@ async function handleToolCall(name, args = {}) {
             installed: Boolean(binary),
             binary,
             default_permission_mode: "read-only",
-            supports_resume: cli !== "ollama",
+            supports_resume: cli !== "ollama" && cli !== "copilot",
           };
         });
     return {

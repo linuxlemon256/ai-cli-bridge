@@ -17,6 +17,11 @@ Use the `ai-cli-bridge` MCP tools (`list_clis`, `check_cli`, `ask_cli`, `compare
 | `dsh-tui` | DeepSeek Harness (`dsh-tui run`) | DeepSeek / multi-provider routing (`provider/model`) |
 | `opencode` | OpenCode CLI (`opencode run`) | Multi-provider coding agent (`provider/model`) |
 | `grok` | Grok Build CLI (`grok --prompt-file`) | Fast reasoning & alternate model perspective |
+| `qodercn` | Qoder CN CLI (`qodercn` / `qoderclicn` / `qodercli` / `qoder -p`) | Qoder coding agent (`--model`, `--resume`, `-c`, `--yolo`) |
+| `minimax` | MiniMax Code (`mcode exec --input -`) | MiniMax coding agent (`--permission off/smart/full`, `--model`, `--session`, `--continue`) |
+| `kimi` | Kimi Code (`kimi -p`) | Moonshot Kimi coding agent (`--plan` / `-y` / `--auto`, `-m`, `-S`, `-c`) |
+| `copilot` | GitHub Copilot CLI (`copilot -s`) | GitHub Copilot CLI (`--model`, `--allow-all-tools` / `--yolo`) |
+| `codebuddy` | Tencent CodeBuddy CLI (`codebuddy` / `cbc -p`) | Tencent CodeBuddy coding agent (`--output-format json`, `--model`, `--resume`, `-y`) |
 | `ollama` | Local Ollama (`http://127.0.0.1:11434`, default `qwen3.5:9b`) | Lightweight local tasks such as translation & simple format conversion (official models <= 6GB only; keep polishing/summarizing/rewriting/key-point extraction on the main model) |
 
 ## Tool Usage Guidelines
