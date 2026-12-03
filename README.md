@@ -18,6 +18,7 @@ A zero-dependency MCP server (and Antigravity plugin) with stdio and Streamable 
   - `kimi` (Kimi Code — `kimi -p`)
   - `copilot` (GitHub Copilot CLI — `copilot -s`)
   - `codebuddy` (Tencent CodeBuddy CLI — `codebuddy` / `cbc -p`)
+  - `agy` (Antigravity CLI — `agy -p`, defaults to `gemini-4-neon-medium`; supports Antigravity's Gemini and Claude/GPT model pools via `--model`)
 - **Local inference**:
   - `ollama` (Local Ollama loopback HTTP API, default official `qwen3.5:9b`; enforces official models without `/` prefix and local size cap `<= 6.6 GB`)
 
@@ -29,7 +30,7 @@ A zero-dependency MCP server (and Antigravity plugin) with stdio and Streamable 
   - `list_clis`: Detect installed CLIs and paths.
   - `check_cli`: Verify a specific CLI with `--version`.
   - `ask_cli`: Run a single non-interactive prompt (supports `model`, `cwd`, `permission_mode`, `session_id`, `timeout_ms`).
-  - `compare_clis`: Query 2–12 CLIs in parallel (`Promise.allSettled`) for cross-checking or code review.
+  - `compare_clis`: Query 2–13 CLIs in parallel (`Promise.allSettled`) for cross-checking or code review.
 
 ---
 

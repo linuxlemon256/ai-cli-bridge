@@ -25,13 +25,14 @@ const PLUGIN_ROOT = path.resolve(__dirname, "..");
 const TMP_DIR = path.join(os.tmpdir(), "ai-cli-bridge");
 
 const SERVER_NAME = "ai-cli-bridge";
-const SERVER_VERSION = "1.2.0";
+const SERVER_VERSION = "1.3.0";
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-03-26", "2024-11-05"];
 const DEFAULT_TIMEOUT_MS = 180_000;
 const MAX_TIMEOUT_MS = 600_000;
 const MAX_OUTPUT_CHARS = 60_000;
 const MAX_BUFFER_CHARS = 2 * 1024 * 1024;
 const DEFAULT_OLLAMA_MODEL = "qwen3.5:9b";
+const DEFAULT_AGY_MODEL = "gemini-4-neon-medium";
 const OLLAMA_MAX_MODEL_BYTES = 6_600_000_000; // ~6.6 GB (covers official <= 6 GiB / 6.x GB builds)
 const OLLAMA_BASE_URL = (process.env.OLLAMA_HOST || "http://127.0.0.1:11434").replace(/\/+$/, "");
 
@@ -51,6 +52,7 @@ const SUPPORTED_CLIS = [
   "kimi",
   "copilot",
   "codebuddy",
+  "agy",
   "ollama",
 ];
 const PERMISSION_MODES = ["read-only", "workspace-write", "full-access"];
@@ -204,6 +206,23 @@ function resolveCliBinary(cli) {
       }
     }
     return findInPath(names.flatMap((n) => (isWin ? [`${n}.exe`, `${n}.cmd`, n] : [n])));
+  }
+
+  if (cli === "agy") {
+    const localAppData = process.env.LOCALAPPDATA || "";
+    const preferred = isWin
+      ? [
+          localAppData ? path.join(localAppData, "agy", "bin", "agy.exe") : "",
+          localAppData ? path.join(localAppData, "agy", "bin", "agy.cmd") : "",
+        ].filter(Boolean)
+      : [
+          path.join(homeDir, ".local", "bin", "agy"),
+          "/usr/local/bin/agy",
+        ];
+    for (const p of preferred) {
+      if (fs.existsSync(p)) return p;
+    }
+    return findInPath(isWin ? ["agy.exe", "agy.cmd", "agy"] : ["agy"]);
   }
 
   if (cli === "ollama") {
@@ -687,6 +706,26 @@ function buildInvocation(cli, { prompt, cwd, permissionMode, model, sessionId, t
       break;
     }
 
+    case "agy": {
+      args.push("-p", "--output-format", "json", "--disable-slash-commands");
+      if (mode === "read-only") {
+        args.push("--mode", "plan");
+      } else if (mode === "workspace-write") {
+        args.push("--mode", "accept-edits");
+      } else if (mode === "full-access") {
+        args.push("--dangerously-skip-permissions");
+      }
+      args.push("--model", model || DEFAULT_AGY_MODEL);
+      if (sessionId === "latest") {
+        args.push("-c");
+      } else if (sessionId) {
+        args.push("--resume", sessionId);
+      }
+      if (timeoutMs) args.push("--print-timeout", `${Math.ceil(timeoutMs / 1000)}s`);
+      stdinText = prompt;
+      break;
+    }
+
     default:
       throw new Error(`Unsupported CLI: ${cli}`);
   }
@@ -1056,7 +1095,7 @@ const TOOLS = [
   {
     name: "list_clis",
     description:
-      "List all 12 supported local AI CLIs (claude, codex, gemini, dsh-tui, opencode, grok, qodercn, minimax, kimi, copilot, codebuddy, ollama), their resolved executable paths, and installation status.",
+      "List all 13 supported local AI CLIs (claude, codex, gemini, dsh-tui, opencode, grok, qodercn, minimax, kimi, copilot, codebuddy, agy, ollama), their resolved executable paths, and installation status.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1088,7 +1127,7 @@ const TOOLS = [
   {
     name: "ask_cli",
     description:
-      "Run a single non-interactive prompt against one local AI CLI (claude, codex, gemini, dsh-tui, opencode, grok, qodercn, minimax, kimi, copilot, codebuddy, or ollama). Defaults to read-only mode; ollama defaults to official qwen3.5:9b.",
+      "Run a single non-interactive prompt against one local AI CLI (claude, codex, gemini, dsh-tui, opencode, grok, qodercn, minimax, kimi, copilot, codebuddy, agy, or ollama). Defaults to read-only mode; ollama defaults to official qwen3.5:9b.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1136,7 +1175,7 @@ const TOOLS = [
   {
     name: "compare_clis",
     description:
-      "Run the same prompt across 2 to 12 local AI CLIs in parallel for cross-checking, code review, or multi-model comparison.",
+      "Run the same prompt across 2 to 13 local AI CLIs in parallel for cross-checking, code review, or multi-model comparison.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1144,7 +1183,7 @@ const TOOLS = [
           type: "array",
           items: { type: "string", enum: SUPPORTED_CLIS },
           minItems: 2,
-          maxItems: 12,
+          maxItems: 13,
           description: "List of 2 to 6 CLIs to query in parallel.",
         },
         prompt: {

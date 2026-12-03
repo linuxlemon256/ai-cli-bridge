@@ -4,7 +4,7 @@
 
 一个**零第三方依赖**的标准 MCP 服务端（同时打包为 Antigravity 插件），原生支持 **stdio** 与 **Streamable HTTP** 两种传输模式，用于统一桥接本机已安装的各类 AI CLI 与本地 Ollama，实现单模型问答、多模型并发交叉评审以及会话续聊。
 
-## 支持的 12 个后端
+## 支持的 13 个后端
 
 - **云端驱动 CLI**（提示词及可选的工作区上下文会发送至对应 CLI 自身配置的模型服务商）：
   - `claude`（Claude Code）
@@ -18,6 +18,7 @@
   - `kimi`（Kimi Code —— `kimi -p`）
   - `copilot`（GitHub Copilot CLI —— `copilot -s`）
   - `codebuddy`（腾讯 CodeBuddy CLI —— `codebuddy` / `cbc -p`）
+  - `agy`（Antigravity CLI —— `agy -p`，默认 `gemini-4-neon-medium`；可通过 `model` 切到反重力账号下的 Gemini 与 Claude/GPT 模型池）
 - **本地推理**：
   - `ollama`（本地 Ollama 回环 HTTP API，默认官方 `qwen3.5:9b`；强制仅允许无 `/` 社区前缀的官方模型，并通过 `/api/tags` 强制校验本地体积 `<= 6.6 GB`）
 
@@ -26,10 +27,10 @@
 - **零外部依赖**：纯 Node.js 标准库单文件（`server/index.mjs`，仅需 Node.js >= 18，无需 `npm install`）。
 - **默认安全只读**：`permission_mode` 默认为 `read-only`，仅在显式传参时才开启 `workspace-write` 或 `full-access`；对参数做严格白名单校验，防止 shell 与选项注入。
 - **4 个 MCP 工具**：
-  - `list_clis`：检测 12 个后端的本机安装路径与可用状态。
+  - `list_clis`：检测 13 个后端的本机安装路径与可用状态。
   - `check_cli`：调用指定 CLI 的版本命令验证其是否可正常运行。
   - `ask_cli`：非交互调用单个后端（支持 `model`、`cwd`、`permission_mode`、`session_id`、`timeout_ms`）。
-  - `compare_clis`：并发调用 2–12 个后端（`Promise.allSettled` 隔离单点失败），适合代码交叉 Review 与方案对比。
+  - `compare_clis`：并发调用 2–13 个后端（`Promise.allSettled` 隔离单点失败），适合代码交叉 Review 与方案对比。
 
 ---
 

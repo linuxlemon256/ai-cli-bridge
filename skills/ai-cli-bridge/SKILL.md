@@ -22,6 +22,7 @@ Use the `ai-cli-bridge` MCP tools (`list_clis`, `check_cli`, `ask_cli`, `compare
 | `kimi` | Kimi Code (`kimi -p`) | Moonshot Kimi coding agent (`--plan` / `-y` / `--auto`, `-m`, `-S`, `-c`) |
 | `copilot` | GitHub Copilot CLI (`copilot -s`) | GitHub Copilot CLI (`--model`, `--allow-all-tools` / `--yolo`) |
 | `codebuddy` | Tencent CodeBuddy CLI (`codebuddy` / `cbc -p`) | Tencent CodeBuddy coding agent (`--output-format json`, `--model`, `--resume`, `-y`) |
+| `agy` | Antigravity CLI (`agy -p`, default `gemini-4-neon-medium`) | Antigravity account pool; before invoking `agy`, ask the user whether to stay on default `gemini-4-neon-medium` or switch to Antigravity's Claude/GPT pool (e.g. `claude-sonnet-5-5-medium` / `claude-opus-5-5-high`) |
 | `ollama` | Local Ollama (`http://127.0.0.1:11434`, default `qwen3.5:9b`) | Lightweight local tasks such as translation & simple format conversion (official models <= 6GB only; keep polishing/summarizing/rewriting/key-point extraction on the main model) |
 
 ## Tool Usage Guidelines
