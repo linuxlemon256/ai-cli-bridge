@@ -1,0 +1,13 @@
+{
+  "name": "ai-cli-bridge",
+  "displayName": "AI CLI Bridge",
+  "version": "1.1.0",
+  "repository": "https://github.com/linuxlemon256/ai-cli-bridge",
+  "description": "Zero-dependency Antigravity plugin and MCP server bridging installed AI CLIs (Claude Code, Codex, Gemini, dsh-tui, OpenCode, Grok) and local Ollama for single queries, parallel multi-model comparison, and session resume.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Check which local AI CLIs are installed and ready",
+    "Ask Claude Code and Codex in parallel to review this design",
+    "Ask Grok and Gemini CLI to compare pros and cons of this approach"
+  ]
+}

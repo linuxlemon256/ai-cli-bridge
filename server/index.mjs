@@ -1,0 +1,1204 @@
+#!/usr/bin/env node
+/**
+ * ai-cli-bridge MCP Server (Zero-dependency Node.js stdio JSON-RPC 2.0)
+ *
+ * Bridges Antigravity to locally installed AI CLIs:
+ *   claude, codex, gemini, dsh-tui, opencode, grok
+ *
+ * All protocol messages use newline-delimited JSON-RPC 2.0 on stdin/stdout.
+ * Diagnostic logs are strictly written to stderr.
+ */
+
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import crypto from "node:crypto";
+import readline from "node:readline";
+import { fileURLToPath } from "node:url";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PLUGIN_ROOT = path.resolve(__dirname, "..");
+const TMP_DIR = path.join(os.tmpdir(), "ai-cli-bridge");
+
+const SERVER_NAME = "ai-cli-bridge";
+const SERVER_VERSION = "1.1.0";
+const SUPPORTED_PROTOCOL_VERSIONS = ["2025-03-26", "2024-11-05"];
+const DEFAULT_TIMEOUT_MS = 180_000;
+const MAX_TIMEOUT_MS = 600_000;
+const MAX_OUTPUT_CHARS = 60_000;
+const MAX_BUFFER_CHARS = 2 * 1024 * 1024;
+const DEFAULT_OLLAMA_MODEL = "qwen3.5:9b";
+const OLLAMA_MAX_MODEL_BYTES = 6_600_000_000; // ~6.6 GB (covers official <= 6 GiB / 6.x GB builds)
+const OLLAMA_BASE_URL = (process.env.OLLAMA_HOST || "http://127.0.0.1:11434").replace(/\/+$/, "");
+
+const SAFE_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@#+-]{0,127}$/;
+const SAFE_SESSION_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const CMD_UNSAFE_RE = /[&|<>^%!\r\n]/;
+
+const SUPPORTED_CLIS = ["claude", "codex", "gemini", "dsh-tui", "opencode", "grok", "ollama"];
+const PERMISSION_MODES = ["read-only", "workspace-write", "full-access"];
+
+function logErr(msg) {
+  process.stderr.write(`[${SERVER_NAME}] ${msg}\n`);
+}
+
+function ensureTmpDir() {
+  if (!fs.existsSync(TMP_DIR)) {
+    fs.mkdirSync(TMP_DIR, { recursive: true });
+  }
+}
+
+function createTempPromptFile(prefix, content) {
+  ensureTmpDir();
+  const id = crypto.randomBytes(6).toString("hex");
+  const filePath = path.join(TMP_DIR, `${prefix}-${Date.now()}-${id}.txt`);
+  fs.writeFileSync(filePath, content, { encoding: "utf8", mode: 0o600 });
+  return filePath;
+}
+
+function safeUnlink(filePath) {
+  if (!filePath) return;
+  try {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  } catch {
+    // ignore cleanup errors
+  }
+}
+
+function truncateText(text, limit = MAX_OUTPUT_CHARS) {
+  if (!text) return "";
+  if (text.length <= limit) return text;
+  const half = Math.floor(limit * 0.7);
+  const tail = limit - half;
+  return `${text.slice(0, half)}\n\n... [truncated ${text.length - limit} chars] ...\n\n${text.slice(-tail)}`;
+}
+
+function findInPath(candidates) {
+  const pathEnv = process.env.PATH || process.env.Path || "";
+  const dirs = pathEnv.split(path.delimiter).filter(Boolean);
+  for (const dir of dirs) {
+    for (const name of candidates) {
+      const full = path.join(dir, name);
+      try {
+        if (fs.existsSync(full) && fs.statSync(full).isFile()) {
+          return full;
+        }
+      } catch {
+        // skip unreadable dirs
+      }
+    }
+  }
+  return null;
+}
+
+function resolveCliBinary(cli) {
+  const isWin = process.platform === "win32";
+  const npmDir = process.env.APPDATA ? path.join(process.env.APPDATA, "npm") : "";
+  const homeDir = os.homedir();
+
+  if (cli === "grok") {
+    const preferred = isWin
+      ? [
+          path.join(homeDir, ".grok", "bin", "grok.exe"),
+          path.join(homeDir, ".grok", "bin", "grok.cmd"),
+        ]
+      : [path.join(homeDir, ".grok", "bin", "grok")];
+    for (const p of preferred) {
+      if (fs.existsSync(p)) return p;
+    }
+    return findInPath(isWin ? ["grok.exe", "grok.cmd", "grok"] : ["grok"]);
+  }
+
+  if (cli === "ollama") {
+    const localAppData = process.env.LOCALAPPDATA || "";
+    const preferred = isWin && localAppData
+      ? [path.join(localAppData, "Programs", "Ollama", "ollama.exe")]
+      : ["/usr/local/bin/ollama", "/usr/bin/ollama"];
+    for (const p of preferred) {
+      if (fs.existsSync(p)) return p;
+    }
+    return findInPath(isWin ? ["ollama.exe", "ollama"] : ["ollama"]);
+  }
+
+  if (isWin && npmDir) {
+    const cmdPath = path.join(npmDir, `${cli}.cmd`);
+    if (fs.existsSync(cmdPath)) return cmdPath;
+    const exePath = path.join(npmDir, `${cli}.exe`);
+    if (fs.existsSync(exePath)) return exePath;
+  }
+
+  return findInPath(isWin ? [`${cli}.exe`, `${cli}.cmd`, cli] : [cli]);
+}
+
+function killProcessTree(pid) {
+  if (!pid) return;
+  try {
+    if (process.platform === "win32") {
+      const killer = spawn("taskkill", ["/pid", String(pid), "/t", "/f"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      killer.on("error", () => {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // already exited
+        }
+      });
+    } else {
+      process.kill(-pid, "SIGKILL");
+    }
+  } catch {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // already exited
+    }
+  }
+}
+
+function quoteForCmd(arg) {
+  if (arg === "") return '""';
+  if (CMD_UNSAFE_RE.test(arg) || arg.includes('"')) {
+    throw new Error("Argument contains disallowed shell metacharacters.");
+  }
+  if (/[\s()]/.test(arg)) {
+    return `"${arg}"`;
+  }
+  return arg;
+}
+
+function spawnCli({ binary, args, cwd, stdinText, timeoutMs }) {
+  return new Promise((resolve) => {
+    const start = Date.now();
+    const isWin = process.platform === "win32";
+    const isBatch = isWin && /\.(cmd|bat)$/i.test(binary);
+
+    let child;
+    try {
+      if (isBatch) {
+        // Avoid PowerShell execution policy and strictly reject cmd metacharacters
+        const cmdLine = `"${[quoteForCmd(binary), ...args.map(quoteForCmd)].join(" ")}"`;
+        child = spawn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", cmdLine], {
+          cwd: cwd || process.cwd(),
+          env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" },
+          stdio: ["pipe", "pipe", "pipe"],
+          windowsHide: true,
+          windowsVerbatimArguments: true,
+        });
+      } else {
+        child = spawn(binary, args, {
+          cwd: cwd || process.cwd(),
+          env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" },
+          stdio: ["pipe", "pipe", "pipe"],
+          detached: !isWin,
+          windowsHide: true,
+        });
+      }
+    } catch (err) {
+      resolve({
+        exitCode: -1,
+        stdout: "",
+        stderr: err?.message || String(err),
+        timedOut: false,
+        durationMs: Date.now() - start,
+      });
+      return;
+    }
+
+    let stdout = "";
+    let stderr = "";
+    let stdoutTruncated = false;
+    let stderrTruncated = false;
+    let timedOut = false;
+    let settled = false;
+    let killFallbackTimer = null;
+
+    const finish = (exitCode) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (killFallbackTimer) clearTimeout(killFallbackTimer);
+      resolve({
+        exitCode,
+        stdout,
+        stderr,
+        timedOut,
+        durationMs: Date.now() - start,
+      });
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killProcessTree(child.pid);
+      killFallbackTimer = setTimeout(() => finish(-1), 3_000);
+    }, timeoutMs);
+
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+
+    child.stdout.on("data", (chunk) => {
+      if (stdout.length < MAX_BUFFER_CHARS) {
+        stdout += chunk.slice(0, MAX_BUFFER_CHARS - stdout.length);
+      } else if (!stdoutTruncated) {
+        stdoutTruncated = true;
+      }
+    });
+    child.stderr.on("data", (chunk) => {
+      if (stderr.length < MAX_BUFFER_CHARS) {
+        stderr += chunk.slice(0, MAX_BUFFER_CHARS - stderr.length);
+      } else if (!stderrTruncated) {
+        stderrTruncated = true;
+      }
+    });
+
+    child.stdin.on("error", () => {
+      // ignore async EPIPE if child closes stdin early
+    });
+
+    child.on("error", (err) => {
+      stderr = stderr ? `${stderr}\n${err.message}` : err.message;
+      finish(-1);
+    });
+
+    child.on("close", (code) => {
+      finish(code ?? -1);
+    });
+
+    try {
+      if (stdinText !== undefined && stdinText !== null) {
+        child.stdin.write(stdinText, "utf8");
+      }
+      child.stdin.end();
+    } catch {
+      // ignore sync write errors if child exited early
+    }
+  });
+}
+
+function tryParseJson(str) {
+  const trimmed = (str || "").trim();
+  if (!trimmed) return null;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+}
+
+function tryParseJsonLines(str) {
+  const lines = (str || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const parsed = [];
+  for (const line of lines) {
+    if (line.startsWith("{") && line.endsWith("}")) {
+      try {
+        parsed.push(JSON.parse(line));
+      } catch {
+        // skip non-json log lines
+      }
+    }
+  }
+  return parsed;
+}
+
+function parseCliOutput(cli, stdout) {
+  const raw = (stdout || "").trim();
+  if (!raw) return { text: "", sessionId: null };
+
+  // 1. Single JSON object output (claude, gemini, dsh-tui, grok)
+  const obj = tryParseJson(raw);
+  if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+    const sessionId =
+      obj.session_id ||
+      obj.sessionId ||
+      obj.sessionID ||
+      obj.thread_id ||
+      obj.conversation_id ||
+      obj.meta?.session_id ||
+      null;
+
+    const text =
+      (typeof obj.result === "string" && obj.result) ||
+      (typeof obj.response === "string" && obj.response) ||
+      (typeof obj.text === "string" && obj.text) ||
+      (typeof obj.content === "string" && obj.content) ||
+      (typeof obj.output === "string" && obj.output) ||
+      (typeof obj.message?.content === "string" && obj.message.content) ||
+      (Array.isArray(obj.messages) &&
+        obj.messages
+          .filter((m) => m.role === "assistant")
+          .map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)))
+          .join("\n")) ||
+      null;
+
+    if (text !== null) {
+      return { text: text.trim(), sessionId };
+    }
+  }
+
+  // 2. JSONL / NDJSON event stream (codex --json, opencode --format json, dsh-tui stream-json)
+  const events = tryParseJsonLines(raw);
+  if (events.length > 0) {
+    let sessionId = null;
+    const chunks = [];
+
+    for (const ev of events) {
+      if (!sessionId) {
+        sessionId =
+          ev.thread_id ||
+          ev.session_id ||
+          ev.sessionId ||
+          ev.sessionID ||
+          ev.part?.sessionID ||
+          null;
+      }
+
+      // Codex JSONL
+      if (cli === "codex" && ev.type === "item.completed" && ev.item) {
+        if (ev.item.type === "agent_message" && typeof ev.item.text === "string") {
+          chunks.push(ev.item.text);
+        }
+      }
+      // OpenCode JSONL
+      else if (cli === "opencode") {
+        if (ev.type === "text" && typeof ev.part?.text === "string") {
+          chunks.push(ev.part.text);
+        } else if (typeof ev.text === "string") {
+          chunks.push(ev.text);
+        }
+      }
+      // Generic fallback for other JSONL formats
+      else {
+        if (typeof ev.result === "string") chunks.push(ev.result);
+        else if (typeof ev.response === "string") chunks.push(ev.response);
+        else if (ev.type === "message" && ev.role === "assistant" && typeof ev.content === "string") {
+          chunks.push(ev.content);
+        }
+      }
+    }
+
+    if (chunks.length > 0) {
+      return { text: chunks.join("\n").trim(), sessionId };
+    }
+    if (sessionId) {
+      return { text: raw, sessionId };
+    }
+  }
+
+  return { text: raw, sessionId: null };
+}
+
+function buildInvocation(cli, { prompt, cwd, permissionMode, model, sessionId, timeoutMs }) {
+  const mode = PERMISSION_MODES.includes(permissionMode) ? permissionMode : "read-only";
+  const tempFiles = [];
+  let args = [];
+  let stdinText = null;
+
+  switch (cli) {
+    case "claude": {
+      args.push("-p", "--output-format", "json");
+      if (mode === "read-only") {
+        args.push("--permission-mode", "plan");
+      } else if (mode === "workspace-write") {
+        args.push("--permission-mode", "acceptEdits");
+      } else if (mode === "full-access") {
+        args.push("--dangerously-skip-permissions");
+      }
+      if (model) args.push("--model", model);
+      if (sessionId === "latest") {
+        args.push("-c");
+      } else if (sessionId) {
+        args.push("--resume", sessionId);
+      }
+      stdinText = prompt;
+      break;
+    }
+
+    case "codex": {
+      if (sessionId === "latest") {
+        args.push("exec", "resume", "--last", "--json");
+      } else if (sessionId) {
+        args.push("exec", "resume", sessionId, "--json");
+      } else {
+        args.push("exec", "--skip-git-repo-check", "--json");
+        if (cwd) args.push("-C", cwd);
+        if (mode === "read-only") {
+          args.push("--sandbox", "read-only");
+        } else if (mode === "workspace-write") {
+          args.push("--sandbox", "workspace-write");
+        } else if (mode === "full-access") {
+          args.push("--sandbox", "danger-full-access");
+        }
+      }
+      if (model) args.push("-m", model);
+      args.push("-");
+      stdinText = prompt;
+      break;
+    }
+
+    case "gemini": {
+      args.push("--skip-trust", "-p", "", "-o", "json");
+      if (mode === "read-only") {
+        args.push("--approval-mode", "plan");
+      } else if (mode === "workspace-write") {
+        args.push("--approval-mode", "auto_edit");
+      } else if (mode === "full-access") {
+        args.push("--approval-mode", "yolo");
+      }
+      if (model) args.push("-m", model);
+      if (sessionId) args.push("--resume", sessionId);
+      stdinText = prompt;
+      break;
+    }
+
+    case "dsh-tui": {
+      // Route via `dsh-tui dsh --profile headless` to stay compatible with newer DSH runtimes
+      args.push("dsh", "--profile", "headless", "--approval-policy", "never");
+      if (mode === "read-only") {
+        args.push("--permission-mode", "read-only");
+      } else if (mode === "workspace-write") {
+        args.push("--permission-mode", "workspace-write");
+      } else if (mode === "full-access") {
+        args.push("--permission-mode", "danger-full-access");
+      }
+      if (sessionId && sessionId !== "latest") {
+        args.push("--session-id", sessionId);
+      }
+      args.push("-");
+      stdinText = prompt;
+      break;
+    }
+
+    case "opencode": {
+      args.push("run", "--format", "json");
+      if (mode === "workspace-write" || mode === "full-access") {
+        args.push("--auto");
+      }
+      if (model) args.push("-m", model);
+      if (sessionId === "latest") {
+        args.push("-c");
+      } else if (sessionId) {
+        args.push("-s", sessionId);
+      }
+      // Attach prompt via temp file to avoid cmd.exe quoting/length limits on Windows
+      const promptFile = createTempPromptFile("opencode-prompt", prompt);
+      tempFiles.push(promptFile);
+      args.push("-f", promptFile, "Please respond to the instructions in the attached prompt file.");
+      break;
+    }
+
+    case "grok": {
+      const promptFile = createTempPromptFile("grok-prompt", prompt);
+      tempFiles.push(promptFile);
+      args.push("--prompt-file", promptFile, "--output-format", "json");
+      if (mode === "read-only") {
+        args.push("--permission-mode", "plan");
+      } else if (mode === "workspace-write") {
+        args.push("--permission-mode", "acceptEdits");
+      } else if (mode === "full-access") {
+        args.push("--permission-mode", "bypassPermissions");
+      }
+      if (cwd) args.push("--cwd", cwd);
+      if (model) args.push("-m", model);
+      if (sessionId === "latest") {
+        args.push("-c");
+      } else if (sessionId) {
+        args.push("-r", sessionId);
+      }
+      break;
+    }
+
+    default:
+      throw new Error(`Unsupported CLI: ${cli}`);
+  }
+
+  return { args, stdinText, tempFiles };
+}
+
+function isLoopbackUrl(urlStr) {
+  try {
+    const u = new URL(urlStr);
+    const host = u.hostname.toLowerCase();
+    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
+async function runOllama({ prompt, model, timeoutMs, rawOutput }) {
+  const start = Date.now();
+  const targetModel = (model && model.trim()) || DEFAULT_OLLAMA_MODEL;
+
+  if (!SAFE_MODEL_RE.test(targetModel)) {
+    return {
+      cli: "ollama",
+      ok: false,
+      exit_code: -1,
+      timed_out: false,
+      duration_ms: Date.now() - start,
+      permission_mode: "read-only",
+      session_id: null,
+      response: "",
+      error: `Invalid Ollama model identifier "${targetModel}".`,
+    };
+  }
+
+  // Enforce loopback-only Ollama by default unless explicitly opted in
+  if (!isLoopbackUrl(OLLAMA_BASE_URL) && process.env.AI_CLI_BRIDGE_ALLOW_REMOTE_OLLAMA !== "1") {
+    return {
+      cli: "ollama",
+      ok: false,
+      exit_code: -1,
+      timed_out: false,
+      duration_ms: Date.now() - start,
+      permission_mode: "read-only",
+      session_id: null,
+      response: "",
+      error: `Non-loopback OLLAMA_HOST ("${OLLAMA_BASE_URL}") is blocked by default. Set AI_CLI_BRIDGE_ALLOW_REMOTE_OLLAMA=1 to allow remote Ollama hosts.`,
+    };
+  }
+
+  // Enforce official-models-only guardrail (reject community/HF namespaces with '/')
+  if (targetModel.includes("/")) {
+    return {
+      cli: "ollama",
+      ok: false,
+      exit_code: -1,
+      timed_out: false,
+      duration_ms: Date.now() - start,
+      permission_mode: "read-only",
+      session_id: null,
+      response: "",
+      error: `Unofficial Ollama model "${targetModel}" is disallowed. Use an official library model (default: ${DEFAULT_OLLAMA_MODEL}).`,
+    };
+  }
+
+  try {
+    // Fail-closed check: verify model exists locally and respects the <= 6.6GB size cap
+    const tagsRes = await fetch(`${OLLAMA_BASE_URL}/api/tags`, {
+      redirect: "error",
+      signal: AbortSignal.timeout(Math.min(10_000, timeoutMs)),
+    });
+    if (tagsRes.status !== 200) {
+      return {
+        cli: "ollama",
+        ok: false,
+        exit_code: tagsRes.status,
+        timed_out: false,
+        duration_ms: Date.now() - start,
+        permission_mode: "read-only",
+        model: targetModel,
+        session_id: null,
+        response: "",
+        error: `Failed to verify local Ollama models via /api/tags (HTTP ${tagsRes.status}).`,
+      };
+    }
+    const tagsData = tryParseJson(await tagsRes.text());
+    const modelsList = Array.isArray(tagsData?.models) ? tagsData.models : null;
+    if (!modelsList) {
+      return {
+        cli: "ollama",
+        ok: false,
+        exit_code: -1,
+        timed_out: false,
+        duration_ms: Date.now() - start,
+        permission_mode: "read-only",
+        model: targetModel,
+        session_id: null,
+        response: "",
+        error: "Malformed /api/tags response from Ollama.",
+      };
+    }
+    const matched = modelsList.find(
+      (m) => m?.name === targetModel || m?.model === targetModel || `${targetModel}:latest` === m?.name
+    );
+    if (!matched || typeof matched.size !== "number") {
+      return {
+        cli: "ollama",
+        ok: false,
+        exit_code: -1,
+        timed_out: false,
+        duration_ms: Date.now() - start,
+        permission_mode: "read-only",
+        model: targetModel,
+        session_id: null,
+        response: "",
+        error: `Ollama model "${targetModel}" is not installed locally (or size metadata unavailable).`,
+      };
+    }
+    if (matched.size > OLLAMA_MAX_MODEL_BYTES) {
+      const gb = (matched.size / 1e9).toFixed(2);
+      return {
+        cli: "ollama",
+        ok: false,
+        exit_code: -1,
+        timed_out: false,
+        duration_ms: Date.now() - start,
+        permission_mode: "read-only",
+        model: targetModel,
+        session_id: null,
+        response: "",
+        error: `Ollama model "${targetModel}" is ${gb} GB, exceeding the configured local size cap.`,
+      };
+    }
+
+    const res = await fetch(`${OLLAMA_BASE_URL}/api/generate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      redirect: "error",
+      body: JSON.stringify({
+        model: targetModel,
+        prompt,
+        stream: false,
+        think: false,
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    const rawText = await res.text();
+    const data = tryParseJson(rawText);
+
+    if (!res.ok) {
+      return {
+        cli: "ollama",
+        ok: false,
+        exit_code: res.status,
+        timed_out: false,
+        duration_ms: Date.now() - start,
+        permission_mode: "read-only",
+        session_id: null,
+        response: "",
+        error: data?.error || `Ollama HTTP ${res.status}`,
+        ...(rawOutput ? { raw_stdout: truncateText(rawText, 8_000) } : {}),
+      };
+    }
+
+    if (!data || typeof data.response !== "string") {
+      return {
+        cli: "ollama",
+        ok: false,
+        exit_code: -1,
+        timed_out: false,
+        duration_ms: Date.now() - start,
+        permission_mode: "read-only",
+        model: targetModel,
+        session_id: null,
+        response: "",
+        error: "Unexpected non-JSON or malformed response from Ollama /api/generate.",
+        ...(rawOutput ? { raw_stdout: truncateText(rawText, 8_000) } : {}),
+      };
+    }
+
+    const answer = data.response.trim();
+    return {
+      cli: "ollama",
+      ok: true,
+      exit_code: 0,
+      timed_out: false,
+      duration_ms: Date.now() - start,
+      permission_mode: "read-only",
+      model: targetModel,
+      session_id: null,
+      response: truncateText(answer),
+      ...(rawOutput ? { raw_stdout: truncateText(rawText, 12_000) } : {}),
+    };
+  } catch (err) {
+    const timedOut = err?.name === "TimeoutError" || err?.name === "AbortError";
+    return {
+      cli: "ollama",
+      ok: false,
+      exit_code: -1,
+      timed_out: timedOut,
+      duration_ms: Date.now() - start,
+      permission_mode: "read-only",
+      model: targetModel,
+      session_id: null,
+      response: "",
+      error: timedOut
+        ? `Timed out after ${timeoutMs}ms`
+        : `Failed to reach Ollama at ${OLLAMA_BASE_URL}: ${err?.message || err}`,
+    };
+  }
+}
+
+async function runSingleCli(params) {
+  const {
+    cli,
+    prompt,
+    cwd,
+    permission_mode = "read-only",
+    model,
+    session_id,
+    timeout_ms = DEFAULT_TIMEOUT_MS,
+    raw_output = false,
+  } = params;
+
+  if (!SUPPORTED_CLIS.includes(cli)) {
+    return {
+      cli,
+      ok: false,
+      error: `Unsupported CLI "${cli}". Supported: ${SUPPORTED_CLIS.join(", ")}`,
+    };
+  }
+  if (!prompt || typeof prompt !== "string" || !prompt.trim()) {
+    return { cli, ok: false, error: "prompt must be a non-empty string." };
+  }
+  if (!PERMISSION_MODES.includes(permission_mode)) {
+    return {
+      cli,
+      ok: false,
+      error: `Invalid permission_mode "${permission_mode}". Supported: ${PERMISSION_MODES.join(", ")}`,
+    };
+  }
+  if (model !== undefined && model !== null && model !== "") {
+    if (typeof model !== "string" || !SAFE_MODEL_RE.test(model)) {
+      return { cli, ok: false, error: "Invalid model identifier (contains disallowed characters)." };
+    }
+  }
+  if (session_id !== undefined && session_id !== null && session_id !== "") {
+    if (typeof session_id !== "string" || !SAFE_SESSION_RE.test(session_id)) {
+      return { cli, ok: false, error: "Invalid session_id (contains disallowed characters)." };
+    }
+  }
+
+  const effectiveTimeout = Math.max(5_000, Math.min(Number(timeout_ms) || DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS));
+
+  if (cli === "ollama") {
+    return runOllama({
+      prompt,
+      model,
+      timeoutMs: effectiveTimeout,
+      rawOutput: raw_output,
+    });
+  }
+
+  const binary = resolveCliBinary(cli);
+  if (!binary) {
+    return {
+      cli,
+      ok: false,
+      error: `CLI "${cli}" not found in PATH or default install directories.`,
+    };
+  }
+
+  let effectiveCwd = process.cwd();
+  if (cwd !== undefined && cwd !== null && cwd !== "") {
+    if (typeof cwd !== "string" || CMD_UNSAFE_RE.test(cwd) || cwd.includes('"')) {
+      return { cli, ok: false, error: "Invalid cwd (contains disallowed shell characters)." };
+    }
+    try {
+      if (!fs.statSync(cwd).isDirectory()) {
+        return { cli, ok: false, error: `cwd is not a directory: ${cwd}` };
+      }
+      effectiveCwd = cwd;
+    } catch {
+      return { cli, ok: false, error: `cwd does not exist: ${cwd}` };
+    }
+  }
+
+  const { args, stdinText, tempFiles } = buildInvocation(cli, {
+    prompt,
+    cwd: effectiveCwd,
+    permissionMode: permission_mode,
+    model,
+    sessionId: session_id,
+    timeoutMs: effectiveTimeout,
+  });
+
+  try {
+    const res = await spawnCli({
+      binary,
+      args,
+      cwd: effectiveCwd,
+      stdinText,
+      timeoutMs: effectiveTimeout,
+    });
+
+    const parsed = parseCliOutput(cli, res.stdout);
+    const ok = !res.timedOut && res.exitCode === 0;
+
+    const payload = {
+      cli,
+      ok,
+      exit_code: res.exitCode,
+      timed_out: res.timedOut,
+      duration_ms: res.durationMs,
+      permission_mode,
+      session_id: parsed.sessionId,
+      response: truncateText(parsed.text),
+    };
+
+    if (!ok || raw_output) {
+      if (res.stderr.trim()) {
+        payload.stderr = truncateText(res.stderr.trim(), 8_000);
+      }
+      if (raw_output && res.stdout.trim()) {
+        payload.raw_stdout = truncateText(res.stdout.trim(), 12_000);
+      }
+      if (res.timedOut) {
+        payload.error = `Timed out after ${effectiveTimeout}ms`;
+      } else if (!ok) {
+        payload.error = `CLI exited with code ${res.exitCode}`;
+      }
+    }
+
+    return payload;
+  } finally {
+    for (const f of tempFiles) safeUnlink(f);
+  }
+}
+
+async function checkCliVersion(cli) {
+  const binary = resolveCliBinary(cli);
+  if (!binary) {
+    return { cli, installed: false, binary: null, version: null, error: "Not found" };
+  }
+  const versionArgs = cli === "dsh-tui" ? ["version"] : ["--version"];
+  const res = await spawnCli({
+    binary,
+    args: versionArgs,
+    cwd: process.cwd(),
+    stdinText: null,
+    timeoutMs: 15_000,
+  });
+  const out = (res.stdout || res.stderr || "").trim().split(/\r?\n/).slice(0, 3).join(" | ");
+  return {
+    cli,
+    installed: true,
+    binary,
+    runnable: res.exitCode === 0 && !res.timedOut,
+    exit_code: res.exitCode,
+    version: out || null,
+    duration_ms: res.durationMs,
+  };
+}
+
+const TOOLS = [
+  {
+    name: "list_clis",
+    description:
+      "List all 7 supported local AI CLIs (claude, codex, gemini, dsh-tui, opencode, grok, ollama), their resolved executable paths, and installation status.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        include_version: {
+          type: "boolean",
+          description: "If true, probes each installed CLI with --version (slower). Default: false.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "check_cli",
+    description:
+      "Check whether a specific local AI CLI is installed and runnable by invoking its version command.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cli: {
+          type: "string",
+          enum: SUPPORTED_CLIS,
+          description: "Target AI CLI name.",
+        },
+      },
+      required: ["cli"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "ask_cli",
+    description:
+      "Run a single non-interactive prompt against one local AI CLI (claude, codex, gemini, dsh-tui, opencode, grok, or ollama). Defaults to read-only mode; ollama defaults to official qwen3.5:9b.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cli: {
+          type: "string",
+          enum: SUPPORTED_CLIS,
+          description: "Target AI CLI to invoke.",
+        },
+        prompt: {
+          type: "string",
+          description: "The prompt to send to the CLI.",
+        },
+        cwd: {
+          type: "string",
+          description: "Optional working directory for the CLI process.",
+        },
+        permission_mode: {
+          type: "string",
+          enum: PERMISSION_MODES,
+          description:
+            "Permission level: 'read-only' (default, safe Q&A/review), 'workspace-write' (auto-edit workspace files), or 'full-access' (unrestricted).",
+        },
+        model: {
+          type: "string",
+          description:
+            "Optional model override (e.g. 'qwen3.5:9b' for ollama, 'claude-sonnet-4-6', 'o3', 'gemini-2.5-pro', or 'provider/model' for dsh-tui/opencode).",
+        },
+        session_id: {
+          type: "string",
+          description: "Optional session ID from a previous call to resume, or 'latest' to continue the most recent session.",
+        },
+        timeout_ms: {
+          type: "integer",
+          description: "Timeout in milliseconds (default 180000, max 600000).",
+        },
+        raw_output: {
+          type: "boolean",
+          description: "If true, include raw stdout/stderr snippets for debugging. Default: false.",
+        },
+      },
+      required: ["cli", "prompt"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "compare_clis",
+    description:
+      "Run the same prompt across 2 to 7 local AI CLIs in parallel for cross-checking, code review, or multi-model comparison.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        clis: {
+          type: "array",
+          items: { type: "string", enum: SUPPORTED_CLIS },
+          minItems: 2,
+          maxItems: 7,
+          description: "List of 2 to 6 CLIs to query in parallel.",
+        },
+        prompt: {
+          type: "string",
+          description: "The prompt to send to all selected CLIs.",
+        },
+        cwd: {
+          type: "string",
+          description: "Optional working directory for the CLI processes.",
+        },
+        permission_mode: {
+          type: "string",
+          enum: PERMISSION_MODES,
+          description: "Permission level for all CLIs (default: 'read-only').",
+        },
+        models: {
+          type: "object",
+          additionalProperties: { type: "string" },
+          description: "Optional per-CLI model overrides, e.g. { \"claude\": \"opus\", \"codex\": \"o3\" }.",
+        },
+        timeout_ms: {
+          type: "integer",
+          description: "Per-CLI timeout in milliseconds (default 180000, max 600000).",
+        },
+      },
+      required: ["clis", "prompt"],
+      additionalProperties: false,
+    },
+  },
+];
+
+async function handleToolCall(name, args = {}) {
+  if (name === "list_clis") {
+    const includeVersion = Boolean(args.include_version);
+    const results = includeVersion
+      ? await Promise.all(SUPPORTED_CLIS.map((cli) => checkCliVersion(cli)))
+      : SUPPORTED_CLIS.map((cli) => {
+          const binary = resolveCliBinary(cli);
+          return {
+            cli,
+            installed: Boolean(binary),
+            binary,
+            default_permission_mode: "read-only",
+            supports_resume: cli !== "ollama",
+          };
+        });
+    return {
+      content: [{ type: "text", text: JSON.stringify({ clis: results }, null, 2) }],
+    };
+  }
+
+  if (name === "check_cli") {
+    if (!SUPPORTED_CLIS.includes(args.cli)) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: `Unsupported CLI: ${args.cli}` }],
+      };
+    }
+    const result = await checkCliVersion(args.cli);
+    return {
+      isError: !result.installed,
+      content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+    };
+  }
+
+  if (name === "ask_cli") {
+    const result = await runSingleCli(args);
+    return {
+      isError: !result.ok,
+      content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+    };
+  }
+
+  if (name === "compare_clis") {
+    const uniqueClis = [...new Set(Array.isArray(args.clis) ? args.clis : [])];
+    if (uniqueClis.length < 2) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: "Provide at least 2 distinct CLIs in 'clis'." }],
+      };
+    }
+    const models = args.models && typeof args.models === "object" ? args.models : {};
+    const settledRaw = await Promise.allSettled(
+      uniqueClis.map((cli) =>
+        runSingleCli({
+          cli,
+          prompt: args.prompt,
+          cwd: args.cwd,
+          permission_mode: args.permission_mode || "read-only",
+          model: models[cli],
+          timeout_ms: args.timeout_ms,
+        })
+      )
+    );
+    const settled = settledRaw.map((entry, idx) =>
+      entry.status === "fulfilled"
+        ? entry.value
+        : { cli: uniqueClis[idx], ok: false, error: entry.reason?.message || String(entry.reason) }
+    );
+    const anyOk = settled.some((r) => r.ok);
+    return {
+      isError: !anyOk,
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify(
+            {
+              compared: uniqueClis,
+              succeeded: settled.filter((r) => r.ok).map((r) => r.cli),
+              failed: settled.filter((r) => !r.ok).map((r) => r.cli),
+              results: settled,
+            },
+            null,
+            2
+          ),
+        },
+      ],
+    };
+  }
+
+  throw { code: -32601, message: `Unknown tool: ${name}` };
+}
+
+function sendMessage(msg) {
+  process.stdout.write(`${JSON.stringify(msg)}\n`);
+}
+
+async function handleRequest(req) {
+  if (!req || typeof req !== "object" || Array.isArray(req) || typeof req.method !== "string") {
+    sendMessage({
+      jsonrpc: "2.0",
+      id: req && typeof req === "object" && "id" in req ? req.id : null,
+      error: { code: -32600, message: "Invalid Request" },
+    });
+    return;
+  }
+
+  const { id, method, params } = req;
+
+  // Notifications have no id and expect no response
+  if (id === undefined || id === null) {
+    return;
+  }
+
+  try {
+    if (method === "initialize") {
+      const requested = params?.protocolVersion;
+      const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(requested)
+        ? requested
+        : "2024-11-05";
+      sendMessage({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          protocolVersion,
+          capabilities: {
+            tools: {},
+          },
+          serverInfo: {
+            name: SERVER_NAME,
+            version: SERVER_VERSION,
+          },
+        },
+      });
+      return;
+    }
+
+    if (method === "ping") {
+      sendMessage({ jsonrpc: "2.0", id, result: {} });
+      return;
+    }
+
+    if (method === "tools/list") {
+      sendMessage({
+        jsonrpc: "2.0",
+        id,
+        result: { tools: TOOLS },
+      });
+      return;
+    }
+
+    if (method === "tools/call") {
+      const result = await handleToolCall(params?.name, params?.arguments);
+      sendMessage({
+        jsonrpc: "2.0",
+        id,
+        result,
+      });
+      return;
+    }
+
+    sendMessage({
+      jsonrpc: "2.0",
+      id,
+      error: { code: -32601, message: `Method not found: ${method}` },
+    });
+  } catch (err) {
+    const code = typeof err?.code === "number" ? err.code : -32603;
+    const message = err?.message || String(err);
+    sendMessage({
+      jsonrpc: "2.0",
+      id,
+      error: { code, message },
+    });
+  }
+}
+
+const rl = readline.createInterface({
+  input: process.stdin,
+  crlfDelay: Infinity,
+});
+
+rl.on("line", (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let req;
+  try {
+    req = JSON.parse(trimmed);
+  } catch (err) {
+    logErr(`Invalid JSON on stdin: ${err.message}`);
+    sendMessage({
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32700, message: "Parse error" },
+    });
+    return;
+  }
+  handleRequest(req).catch((err) => {
+    logErr(`Unhandled error: ${err?.stack || err}`);
+  });
+});
+
+process.on("SIGINT", () => process.exit(0));
+process.on("SIGTERM", () => process.exit(0));

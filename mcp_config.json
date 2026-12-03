@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "ai-cli-bridge": {
+      "command": "node",
+      "args": [
+        "server/index.mjs"
+      ]
+    }
+  }
+}
