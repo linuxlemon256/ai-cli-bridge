@@ -25,7 +25,7 @@ const PLUGIN_ROOT = path.resolve(__dirname, "..");
 const TMP_DIR = path.join(os.tmpdir(), "ai-cli-bridge");
 
 const SERVER_NAME = "ai-cli-bridge";
-const SERVER_VERSION = "1.4.0";
+const SERVER_VERSION = "1.4.1";
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-03-26", "2024-11-05"];
 const DEFAULT_TIMEOUT_MS = 180_000;
 const MAX_TIMEOUT_MS = 600_000;
@@ -419,9 +419,9 @@ function tryParseJsonLines(str) {
 
 function parseCliOutput(cli, stdout) {
   const raw = (stdout || "").trim();
-  if (!raw) return { text: "", sessionId: null };
+  if (!raw) return { text: "", sessionId: null, status: null, deniedActions: null };
 
-  // 1. Single JSON object output (claude, gemini, dsh-tui, grok)
+  // 1. Single JSON object output (claude, gemini, dsh-tui, grok, agy)
   const obj = tryParseJson(raw);
   if (obj && typeof obj === "object" && !Array.isArray(obj)) {
     const sessionId =
@@ -433,22 +433,31 @@ function parseCliOutput(cli, stdout) {
       obj.meta?.session_id ||
       null;
 
-    const text =
-      (typeof obj.result === "string" && obj.result) ||
-      (typeof obj.response === "string" && obj.response) ||
-      (typeof obj.text === "string" && obj.text) ||
-      (typeof obj.content === "string" && obj.content) ||
-      (typeof obj.output === "string" && obj.output) ||
-      (typeof obj.message?.content === "string" && obj.message.content) ||
-      (Array.isArray(obj.messages) &&
-        obj.messages
-          .filter((m) => m.role === "assistant")
-          .map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)))
-          .join("\n")) ||
-      null;
+    const status = typeof obj.status === "string" ? obj.status : null;
+    const deniedActions =
+      Array.isArray(obj.denied_actions) && obj.denied_actions.length > 0
+        ? obj.denied_actions
+        : null;
+
+    const textCandidates = [
+      obj.result,
+      obj.response,
+      obj.text,
+      obj.content,
+      obj.output,
+      obj.message?.content,
+    ];
+    let text = textCandidates.find((v) => typeof v === "string") ?? null;
+
+    if (text === null && Array.isArray(obj.messages)) {
+      text = obj.messages
+        .filter((m) => m.role === "assistant")
+        .map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)))
+        .join("\n");
+    }
 
     if (text !== null) {
-      return { text: text.trim(), sessionId };
+      return { text: text.trim(), sessionId, status, deniedActions };
     }
   }
 
@@ -465,6 +474,7 @@ function parseCliOutput(cli, stdout) {
           ev.session_id ||
           ev.sessionId ||
           ev.sessionID ||
+          ev.conversation_id ||
           ev.part?.sessionID ||
           null;
       }
@@ -494,14 +504,14 @@ function parseCliOutput(cli, stdout) {
     }
 
     if (chunks.length > 0) {
-      return { text: chunks.join("\n").trim(), sessionId };
+      return { text: chunks.join("\n").trim(), sessionId, status: null, deniedActions: null };
     }
     if (sessionId) {
-      return { text: raw, sessionId };
+      return { text: raw, sessionId, status: null, deniedActions: null };
     }
   }
 
-  return { text: raw, sessionId: null };
+  return { text: raw, sessionId: null, status: null, deniedActions: null };
 }
 
 function buildInvocation(cli, { prompt, cwd, permissionMode, model, sessionId, timeoutMs }) {
@@ -531,20 +541,20 @@ function buildInvocation(cli, { prompt, cwd, permissionMode, model, sessionId, t
     }
 
     case "codex": {
+      const codexSandbox =
+        mode === "workspace-write"
+          ? "workspace-write"
+          : mode === "full-access"
+            ? "danger-full-access"
+            : "read-only";
       if (sessionId === "latest") {
-        args.push("exec", "resume", "--last", "--json");
+        args.push("exec", "resume", "--skip-git-repo-check", "--json", "-c", `sandbox_mode=${codexSandbox}`, "--last");
       } else if (sessionId) {
-        args.push("exec", "resume", sessionId, "--json");
+        args.push("exec", "resume", "--skip-git-repo-check", "--json", "-c", `sandbox_mode=${codexSandbox}`, sessionId);
       } else {
         args.push("exec", "--skip-git-repo-check", "--json");
         if (cwd) args.push("-C", cwd);
-        if (mode === "read-only") {
-          args.push("--sandbox", "read-only");
-        } else if (mode === "workspace-write") {
-          args.push("--sandbox", "workspace-write");
-        } else if (mode === "full-access") {
-          args.push("--sandbox", "danger-full-access");
-        }
+        args.push("--sandbox", codexSandbox);
       }
       if (model) args.push("-m", model);
       args.push("-");
@@ -708,13 +718,13 @@ function buildInvocation(cli, { prompt, cwd, permissionMode, model, sessionId, t
 
     case "agy": {
       args.push("--output-format", "json", "--disable-slash-commands");
-      if (mode === "read-only") {
-        args.push("--mode", "plan");
-      } else if (mode === "workspace-write") {
+      if (mode === "workspace-write") {
         args.push("--mode", "accept-edits");
       } else if (mode === "full-access") {
         args.push("--dangerously-skip-permissions");
       }
+      // Note: in read-only mode, omit `--mode plan` (ignored with `--disable-slash-commands`);
+      // headless auto-deny enforces read-only safety without `--dangerously-skip-permissions`.
       args.push("--model", model || DEFAULT_AGY_MODEL);
       if (sessionId === "latest") {
         args.push("-c");
@@ -1033,7 +1043,10 @@ async function runSingleCli(params) {
     });
 
     const parsed = parseCliOutput(cli, res.stdout);
-    const ok = !res.timedOut && res.exitCode === 0;
+    const hasDenied = Boolean(parsed.deniedActions?.length);
+    const isErrorStatus = typeof parsed.status === "string" && /^(error|failed)$/i.test(parsed.status);
+    const emptyDenied = hasDenied && !parsed.text.trim();
+    const ok = !res.timedOut && res.exitCode === 0 && !isErrorStatus && !emptyDenied;
 
     const payload = {
       cli,
@@ -1046,7 +1059,11 @@ async function runSingleCli(params) {
       response: truncateText(parsed.text),
     };
 
-    if (!ok || raw_output) {
+    if (hasDenied) {
+      payload.denied_actions = parsed.deniedActions;
+    }
+
+    if (!ok || hasDenied || raw_output) {
       if (res.stderr.trim()) {
         payload.stderr = truncateText(res.stderr.trim(), 8_000);
       }
@@ -1055,8 +1072,15 @@ async function runSingleCli(params) {
       }
       if (res.timedOut) {
         payload.error = `Timed out after ${effectiveTimeout}ms`;
-      } else if (!ok) {
+      } else if (res.exitCode !== 0) {
         payload.error = `CLI exited with code ${res.exitCode}`;
+      } else if (emptyDenied) {
+        const names = parsed.deniedActions
+          .map((d) => d?.display_name || d?.action || "unknown")
+          .join(", ");
+        payload.error = `CLI produced empty output because headless mode auto-denied tool permission(s): ${names}`;
+      } else if (isErrorStatus) {
+        payload.error = `CLI returned error status: ${parsed.status}`;
       }
     }
 

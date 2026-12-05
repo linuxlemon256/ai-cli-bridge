@@ -36,7 +36,7 @@
 | `kimi` | Kimi Code | `kimi -p <prompt> --output-format text` | `--plan` | `-y` / `--auto` | 支持（`-S` / `-c`） | 自动识别 `~/.kimi-code/bin/kimi` |
 | `copilot` | GitHub Copilot CLI | `copilot -s`（`stdin`） | 不加自动放行参数 | `--allow-all-tools` / `--yolo` | 不支持 | 不加 `-p` 以支持管道传入 `stdin` |
 | `codebuddy` | 腾讯 CodeBuddy | `codebuddy -p --output-format json`（`stdin`） | 不加 `-y` | `-y` | 支持（`--resume` / `-c`） | 自动识别 `codebuddy` / `cbc` |
-| `agy` | Antigravity CLI | `agy --output-format json --disable-slash-commands ... -p <prompt>` | `--mode plan` | `accept-edits` / `--dangerously-skip-permissions` | 支持（`--resume` / `-c`） | 默认 `gemini-4-neon-medium`；可通过 `model` 切反重力 Gemini 与 Claude/GPT 模型池 |
+| `agy` | Antigravity CLI | `agy --output-format json --disable-slash-commands ... -p <prompt>` | 无界面默认自动拒绝写工具 | `accept-edits` / `--dangerously-skip-permissions` | 支持（`--resume` / `-c`） | 默认 `gemini-4-neon-medium`；可通过 `model` 切反重力 Gemini 与 Claude/GPT 模型池 |
 | `ollama` | 本地 Ollama | `POST /api/generate`（`stream: false, think: false`） | 天然只读 | 仅只读 | 不支持 | 默认仅回环地址，默认官方 `qwen3.5:9b`；强制无 `/` 官方模型且通过 `/api/tags` 校验体积 `<= 6.6 GB` |
 
 ---

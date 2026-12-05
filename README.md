@@ -36,7 +36,7 @@ A **zero-dependency** Node.js MCP server (and complete Antigravity plugin) suppo
 | `kimi` | Kimi Code | `kimi -p <prompt> --output-format text` | `--plan` | `-y` / `--auto` | Yes (`-S` / `-c`) | Auto-detects `~/.kimi-code/bin/kimi` |
 | `copilot` | GitHub Copilot CLI | `copilot -s` (`stdin`) | No tool-approval flags | `--allow-all-tools` / `--yolo` | No | Pipes prompt via `stdin` without `-p` |
 | `codebuddy` | Tencent CodeBuddy | `codebuddy -p --output-format json` (`stdin`) | No `-y` | `-y` | Yes (`--resume` / `-c`) | Auto-detects `codebuddy` / `cbc` |
-| `agy` | Antigravity CLI | `agy --output-format json --disable-slash-commands ... -p <prompt>` | `--mode plan` | `accept-edits` / `--dangerously-skip-permissions` | Yes (`--resume` / `-c`) | Defaults to `gemini-4-neon-medium`; supports Antigravity's Gemini and Claude/GPT pools via `model` |
+| `agy` | Antigravity CLI | `agy --output-format json --disable-slash-commands ... -p <prompt>` | Headless auto-deny (no write flags) | `accept-edits` / `--dangerously-skip-permissions` | Yes (`--resume` / `-c`) | Defaults to `gemini-4-neon-medium`; supports Antigravity's Gemini and Claude/GPT pools via `model` |
 | `ollama` | Local Ollama | `POST /api/generate` (`stream: false, think: false`) | Inherently read-only | Read-only only | No | Loopback-only by default; defaults to official `qwen3.5:9b`; enforces official models (no `/`) and `<= 6.6 GB` fail-closed via `/api/tags` |
 
 ---

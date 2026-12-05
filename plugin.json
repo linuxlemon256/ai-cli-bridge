@@ -1,7 +1,7 @@
 {
   "name": "ai-cli-bridge",
   "displayName": "AI CLI Bridge",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "repository": "https://github.com/linuxlemon256/ai-cli-bridge",
   "description": "Zero-dependency Antigravity plugin and MCP server (stdio + Streamable HTTP) bridging 13 AI CLIs (Claude Code, Codex, Gemini, dsh-tui, OpenCode, Grok, Qoder CN, MiniMax Code, Kimi Code, Copilot CLI, CodeBuddy, Antigravity CLI, and local Ollama).",
   "logo": "assets/logo.svg",
