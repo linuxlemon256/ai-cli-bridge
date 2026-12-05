@@ -25,12 +25,54 @@ const PLUGIN_ROOT = path.resolve(__dirname, "..");
 const TMP_DIR = path.join(os.tmpdir(), "ai-cli-bridge");
 
 const SERVER_NAME = "ai-cli-bridge";
-const SERVER_VERSION = "1.4.1";
+const SERVER_VERSION = "1.4.2";
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-03-26", "2024-11-05"];
 const DEFAULT_TIMEOUT_MS = 180_000;
 const MAX_TIMEOUT_MS = 600_000;
 const MAX_OUTPUT_CHARS = 60_000;
 const MAX_BUFFER_CHARS = 2 * 1024 * 1024;
+const MAX_BRIDGE_SESSIONS = 64;
+const MAX_SESSION_TURNS = 24;
+const BRIDGE_SESSIONS = new Map(); // sessionId -> { cli, messages: [{role, content}], updatedAt }
+const LAST_BRIDGE_SESSION = new Map(); // cli -> sessionId
+
+function saveBridgeTurn(cli, sessionId, userText, assistantText) {
+  let id = sessionId && sessionId !== "latest" ? sessionId : null;
+  if (!id || !BRIDGE_SESSIONS.has(id)) {
+    id = `bridge-${cli}-${crypto.randomBytes(6).toString("hex")}`;
+    BRIDGE_SESSIONS.set(id, { cli, messages: [], updatedAt: Date.now() });
+  }
+  const entry = BRIDGE_SESSIONS.get(id);
+  entry.messages.push({ role: "user", content: userText });
+  entry.messages.push({ role: "assistant", content: assistantText });
+  if (entry.messages.length > MAX_SESSION_TURNS * 2) {
+    entry.messages = entry.messages.slice(-MAX_SESSION_TURNS * 2);
+  }
+  entry.updatedAt = Date.now();
+  LAST_BRIDGE_SESSION.set(cli, id);
+  // LRU eviction
+  if (BRIDGE_SESSIONS.size > MAX_BRIDGE_SESSIONS) {
+    let oldestKey = null;
+    let oldestTime = Infinity;
+    for (const [k, v] of BRIDGE_SESSIONS.entries()) {
+      if (v.updatedAt < oldestTime) {
+        oldestTime = v.updatedAt;
+        oldestKey = k;
+      }
+    }
+    if (oldestKey) BRIDGE_SESSIONS.delete(oldestKey);
+  }
+  return id;
+}
+
+function resolveBridgeSession(cli, sessionId) {
+  if (!sessionId) return null;
+  const targetId = sessionId === "latest" ? LAST_BRIDGE_SESSION.get(cli) : sessionId;
+  if (!targetId) return null;
+  const entry = BRIDGE_SESSIONS.get(targetId);
+  if (!entry || entry.cli !== cli) return null;
+  return { id: targetId, messages: entry.messages };
+}
 const DEFAULT_OLLAMA_MODEL = "qwen3.5:9b";
 const DEFAULT_AGY_MODEL = "gemini-4-neon-medium";
 const OLLAMA_MAX_MODEL_BYTES = 6_600_000_000; // ~6.6 GB (covers official <= 6 GiB / 6.x GB builds)
@@ -430,7 +472,10 @@ function parseCliOutput(cli, stdout) {
       obj.sessionID ||
       obj.thread_id ||
       obj.conversation_id ||
+      obj.conversationId ||
+      obj.session?.id ||
       obj.meta?.session_id ||
+      obj.data?.session_id ||
       null;
 
     const status = typeof obj.status === "string" ? obj.status : null;
@@ -475,6 +520,9 @@ function parseCliOutput(cli, stdout) {
           ev.sessionId ||
           ev.sessionID ||
           ev.conversation_id ||
+          ev.conversationId ||
+          ev.session?.id ||
+          ev.data?.session_id ||
           ev.part?.sessionID ||
           null;
       }
@@ -493,12 +541,17 @@ function parseCliOutput(cli, stdout) {
           chunks.push(ev.text);
         }
       }
-      // Generic fallback for other JSONL formats
+      // Kimi / DSH / Generic JSONL
       else {
         if (typeof ev.result === "string") chunks.push(ev.result);
         else if (typeof ev.response === "string") chunks.push(ev.response);
+        else if (typeof ev.delta === "string") chunks.push(ev.delta);
+        else if (typeof ev.text === "string" && (!ev.role || ev.role === "assistant")) chunks.push(ev.text);
+        else if (ev.role === "assistant" && typeof ev.content === "string") chunks.push(ev.content);
         else if (ev.type === "message" && ev.role === "assistant" && typeof ev.content === "string") {
           chunks.push(ev.content);
+        } else if (typeof ev.message?.content === "string" && ev.message?.role === "assistant") {
+          chunks.push(ev.message.content);
         }
       }
     }
@@ -548,15 +601,19 @@ function buildInvocation(cli, { prompt, cwd, permissionMode, model, sessionId, t
             ? "danger-full-access"
             : "read-only";
       if (sessionId === "latest") {
-        args.push("exec", "resume", "--skip-git-repo-check", "--json", "-c", `sandbox_mode=${codexSandbox}`, "--last");
+        args.push("exec", "resume", "--skip-git-repo-check", "--json", "-c", `sandbox_mode=${codexSandbox}`);
+        if (model) args.push("-m", model);
+        args.push("--last");
       } else if (sessionId) {
-        args.push("exec", "resume", "--skip-git-repo-check", "--json", "-c", `sandbox_mode=${codexSandbox}`, sessionId);
+        args.push("exec", "resume", "--skip-git-repo-check", "--json", "--all", "-c", `sandbox_mode=${codexSandbox}`);
+        if (model) args.push("-m", model);
+        args.push(sessionId);
       } else {
         args.push("exec", "--skip-git-repo-check", "--json");
         if (cwd) args.push("-C", cwd);
         args.push("--sandbox", codexSandbox);
+        if (model) args.push("-m", model);
       }
-      if (model) args.push("-m", model);
       args.push("-");
       stdinText = prompt;
       break;
@@ -578,8 +635,8 @@ function buildInvocation(cli, { prompt, cwd, permissionMode, model, sessionId, t
     }
 
     case "dsh-tui": {
-      // Route via `dsh-tui dsh --profile headless` to stay compatible with newer DSH runtimes
-      args.push("dsh", "--profile", "headless", "--approval-policy", "never");
+      // Route via `dsh-tui dsh --profile headless --json` to extract session_id & stay compatible with newer DSH runtimes
+      args.push("dsh", "--profile", "headless", "--json", "--approval-policy", "never");
       if (mode === "read-only") {
         args.push("--permission-mode", "read-only");
       } else if (mode === "workspace-write") {
@@ -650,7 +707,7 @@ function buildInvocation(cli, { prompt, cwd, permissionMode, model, sessionId, t
     }
 
     case "minimax": {
-      args.push("exec", "--input", "-");
+      args.push("exec", "--input", "-", "--output-format", "json");
       if (mode === "read-only") {
         args.push("--permission", "off");
       } else if (mode === "workspace-write") {
@@ -671,7 +728,7 @@ function buildInvocation(cli, { prompt, cwd, permissionMode, model, sessionId, t
     }
 
     case "kimi": {
-      args.push("-p", prompt, "--output-format", "text");
+      args.push("-p", prompt, "--output-format", "stream-json");
       if (mode === "read-only") {
         args.push("--plan");
       } else if (mode === "workspace-write") {
@@ -697,7 +754,15 @@ function buildInvocation(cli, { prompt, cwd, permissionMode, model, sessionId, t
         args.push("--yolo");
       }
       if (model) args.push("--model", model);
-      stdinText = prompt;
+      const prevCopilot = resolveBridgeSession("copilot", sessionId);
+      if (prevCopilot && prevCopilot.messages.length > 0) {
+        const transcript = prevCopilot.messages
+          .map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.content}`)
+          .join("\n\n");
+        stdinText = `Previous conversation:\n${transcript}\n\nUser: ${prompt}`;
+      } else {
+        stdinText = prompt;
+      }
       break;
     }
 
@@ -753,7 +818,7 @@ function isLoopbackUrl(urlStr) {
   }
 }
 
-async function runOllama({ prompt, model, timeoutMs, rawOutput }) {
+async function runOllama({ prompt, model, sessionId, timeoutMs, rawOutput }) {
   const start = Date.now();
   const targetModel = (model && model.trim()) || DEFAULT_OLLAMA_MODEL;
 
@@ -870,13 +935,19 @@ async function runOllama({ prompt, model, timeoutMs, rawOutput }) {
       };
     }
 
-    const res = await fetch(`${OLLAMA_BASE_URL}/api/generate`, {
+    const prevSession = resolveBridgeSession("ollama", sessionId);
+    const messages = [
+      ...(prevSession ? prevSession.messages : []),
+      { role: "user", content: prompt },
+    ];
+
+    const res = await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       redirect: "error",
       body: JSON.stringify({
         model: targetModel,
-        prompt,
+        messages,
         stream: false,
         think: false,
       }),
@@ -894,14 +965,21 @@ async function runOllama({ prompt, model, timeoutMs, rawOutput }) {
         timed_out: false,
         duration_ms: Date.now() - start,
         permission_mode: "read-only",
-        session_id: null,
+        session_id: prevSession?.id || null,
         response: "",
         error: data?.error || `Ollama HTTP ${res.status}`,
         ...(rawOutput ? { raw_stdout: truncateText(rawText, 8_000) } : {}),
       };
     }
 
-    if (!data || typeof data.response !== "string") {
+    const msgContent =
+      typeof data?.message?.content === "string"
+        ? data.message.content
+        : typeof data?.response === "string"
+          ? data.response
+          : null;
+
+    if (!data || msgContent === null) {
       return {
         cli: "ollama",
         ok: false,
@@ -910,14 +988,15 @@ async function runOllama({ prompt, model, timeoutMs, rawOutput }) {
         duration_ms: Date.now() - start,
         permission_mode: "read-only",
         model: targetModel,
-        session_id: null,
+        session_id: prevSession?.id || null,
         response: "",
-        error: "Unexpected non-JSON or malformed response from Ollama /api/generate.",
+        error: "Unexpected non-JSON or malformed response from Ollama /api/chat.",
         ...(rawOutput ? { raw_stdout: truncateText(rawText, 8_000) } : {}),
       };
     }
 
-    const answer = data.response.trim();
+    const answer = msgContent.trim();
+    const activeSessionId = saveBridgeTurn("ollama", prevSession?.id || sessionId, prompt, answer);
     return {
       cli: "ollama",
       ok: true,
@@ -926,7 +1005,7 @@ async function runOllama({ prompt, model, timeoutMs, rawOutput }) {
       duration_ms: Date.now() - start,
       permission_mode: "read-only",
       model: targetModel,
-      session_id: null,
+      session_id: activeSessionId,
       response: truncateText(answer),
       ...(rawOutput ? { raw_stdout: truncateText(rawText, 12_000) } : {}),
     };
@@ -995,6 +1074,7 @@ async function runSingleCli(params) {
     return runOllama({
       prompt,
       model,
+      sessionId: session_id,
       timeoutMs: effectiveTimeout,
       rawOutput: raw_output,
     });
@@ -1048,6 +1128,12 @@ async function runSingleCli(params) {
     const emptyDenied = hasDenied && !parsed.text.trim();
     const ok = !res.timedOut && res.exitCode === 0 && !isErrorStatus && !emptyDenied;
 
+    let finalSessionId = parsed.sessionId;
+    if (ok && cli === "copilot") {
+      const prevCopilot = resolveBridgeSession("copilot", session_id);
+      finalSessionId = saveBridgeTurn("copilot", prevCopilot?.id || session_id, prompt, parsed.text);
+    }
+
     const payload = {
       cli,
       ok,
@@ -1055,7 +1141,7 @@ async function runSingleCli(params) {
       timed_out: res.timedOut,
       duration_ms: res.durationMs,
       permission_mode,
-      session_id: parsed.sessionId,
+      session_id: finalSessionId,
       response: truncateText(parsed.text),
     };
 
@@ -1208,7 +1294,7 @@ const TOOLS = [
           items: { type: "string", enum: SUPPORTED_CLIS },
           minItems: 2,
           maxItems: 13,
-          description: "List of 2 to 6 CLIs to query in parallel.",
+          description: "List of 2 to 13 CLIs to query in parallel.",
         },
         prompt: {
           type: "string",
@@ -1227,6 +1313,11 @@ const TOOLS = [
           type: "object",
           additionalProperties: { type: "string" },
           description: "Optional per-CLI model overrides, e.g. { \"claude\": \"opus\", \"codex\": \"o3\" }.",
+        },
+        session_ids: {
+          type: "object",
+          additionalProperties: { type: "string" },
+          description: "Optional per-CLI session_id overrides to continue multi-turn conversations in parallel, e.g. { \"codex\": \"...\", \"claude\": \"...\" }.",
         },
         timeout_ms: {
           type: "integer",
@@ -1251,7 +1342,7 @@ async function handleToolCall(name, args = {}) {
             installed: Boolean(binary),
             binary,
             default_permission_mode: "read-only",
-            supports_resume: cli !== "ollama" && cli !== "copilot",
+            supports_resume: true,
           };
         });
     return {
@@ -1290,6 +1381,7 @@ async function handleToolCall(name, args = {}) {
       };
     }
     const models = args.models && typeof args.models === "object" ? args.models : {};
+    const sessionIds = args.session_ids && typeof args.session_ids === "object" ? args.session_ids : {};
     const settledRaw = await Promise.allSettled(
       uniqueClis.map((cli) =>
         runSingleCli({
@@ -1298,6 +1390,7 @@ async function handleToolCall(name, args = {}) {
           cwd: args.cwd,
           permission_mode: args.permission_mode || "read-only",
           model: models[cli],
+          session_id: sessionIds[cli],
           timeout_ms: args.timeout_ms,
         })
       )
