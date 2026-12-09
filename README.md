@@ -1,149 +1,102 @@
-# AI CLI Bridge
+<p align="center">
+  <img src="./assets/logo.svg" width="88" height="88" alt="AI CLI Bridge logo" />
+</p>
 
-English | [简体中文](./README.zh-CN.md)
+<h1 align="center">AI CLI Bridge</h1>
 
-A **zero-dependency** Node.js MCP server (and complete Antigravity plugin) supporting both **stdio** and **Streamable HTTP** transports. It unifies **13 local/cloud AI CLIs and local Ollama** behind 4 structured MCP tools for single queries, parallel multi-model code reviews, session resume, and 3-round AI roundtable discussions.
+<p align="center">
+  <strong>Zero-dependency Node.js MCP server &amp; Antigravity plugin bridging 13 AI CLIs and local Ollama.</strong>
+</p>
 
----
+<p align="center">
+  <a href="https://github.com/linuxlemon256/ai-cli-bridge/releases/tag/v1.4.2"><img src="https://img.shields.io/badge/release-v1.4.2-38BDF8?style=flat-square" alt="Release v1.4.2" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-34D399?style=flat-square" alt="MIT License" /></a>
+  <img src="https://img.shields.io/badge/node-%3E%3D18-818CF8?style=flat-square" alt="Node.js >= 18" />
+  <img src="https://img.shields.io/badge/dependencies-0-34D399?style=flat-square" alt="Zero Dependencies" />
+  <img src="https://img.shields.io/badge/MCP-stdio%20%7C%20Streamable%20HTTP-0EA5E9?style=flat-square" alt="MCP Transports" />
+</p>
 
-## Highlights
-
-- **Zero external dependencies**: Single-file pure Node.js standard library (`server/index.mjs`, requires Node.js >= 18, no `npm install`).
-- **Dual transport modes**:
-  - **stdio** (default): No open port, auto-spawned & torn down by your MCP host, <80ms cold start.
-  - **Streamable HTTP** (`--http`): `POST /mcp` + `GET /healthz`, loopback-only by default, optional Bearer token (`timingSafeEqual`) & Origin CSRF protection.
-- **13 supported backends**: Claude Code, Codex CLI, Gemini CLI, DeepSeek Harness (`dsh-tui`), OpenCode, Grok Build, Qoder CN, MiniMax Code, Kimi Code, GitHub Copilot CLI, Tencent CodeBuddy, Antigravity CLI (`agy`), and local Ollama.
-- **Safe by default**:
-  - `permission_mode` defaults to `read-only` across every backend.
-  - Strict regex allowlists & shell metacharacter blocking prevent Windows `cmd.exe` and CLI option (`-`) injection.
-  - Hardened process management: async `stdin` EPIPE guard, POSIX process-group cleanup, Windows `taskkill /t /f`, 2 MB stream cap, and `os.tmpdir()` temp prompt files cleaned up in `finally`.
-- **Antigravity Plugin Extras**: Ships with proactive routing rules (`rules/AGENTS.md`), dual-track async subagent delegation, and a **3-round Multi-AI Roundtable Meeting Template** with pre-flight quota reminders and dropout resilience (`skills/ai-cli-bridge/SKILL.md`).
-
----
-
-## Supported Backends (13)
-
-| `cli` | Tool | Headless Invocation | Default (`read-only`) | Write / Full Access | Session Resume | Notes |
-| :--- | :--- | :--- | :--- | :--- | :---: | :--- |
-| `claude` | Claude Code | `claude -p --output-format json` (`stdin`) | `--permission-mode plan` | `acceptEdits` / `--dangerously-skip-permissions` | Yes (`--resume` / `-c`) | Uses your local Claude Code auth/gateway |
-| `codex` | Codex CLI | `codex exec --skip-git-repo-check --json -` (`stdin`) | `--sandbox read-only` | `workspace-write` / `danger-full-access` | Yes (`exec resume`) | Default primary reviewer in plugin rules |
-| `gemini` | Gemini CLI | `gemini --skip-trust -p "" -o json` (`stdin`) | `--approval-mode plan` | `auto_edit` / `yolo` | Yes (`--resume`) | Headless workspace trust enabled |
-| `dsh-tui` | DeepSeek Harness | `dsh-tui dsh --profile headless --approval-policy never -` | `--permission-mode read-only` | `workspace-write` / `danger-full-access` | Yes (`--session-id`) | Compatible with newer DSH runtimes |
-| `opencode` | OpenCode CLI | `opencode run --format json -f <tmpfile>` | No `--auto` | `--auto` | Yes (`-s` / `-c`) | Uses `provider/model` format |
-| `grok` | Grok Build CLI | `grok --prompt-file <tmpfile> --output-format json` | `--permission-mode plan` | `acceptEdits` / `bypassPermissions` | Yes (`-r` / `-c`) | Auto-detects `~/.grok/bin/grok` |
-| `qodercn` | Qoder CN CLI | `qoderclicn -p --output-format json` (`stdin`) | No `--yolo` | `--yolo` | Yes (`--resume` / `-c`) | Auto-detects `~/.qoder-cn/bin/qoderclicn/qoderclicn.exe`, `qodercn`, `qoderclicn`, `qodercli`, `qoder` |
-| `minimax` | MiniMax Code | `mcode exec --input -` (`stdin`) | `--permission off` | `smart` / `full` | Yes (`--session` / `--continue`) | Auto-detects `~/.minimax-code/mcode` |
-| `kimi` | Kimi Code | `kimi -p <prompt> --output-format text` | `--plan` | `-y` / `--auto` | Yes (`-S` / `-c`) | Auto-detects `~/.kimi-code/bin/kimi` |
-| `copilot` | GitHub Copilot CLI | `copilot -s` (`stdin`) | No tool-approval flags | `--allow-all-tools` / `--yolo` | No | Pipes prompt via `stdin` without `-p` |
-| `codebuddy` | Tencent CodeBuddy | `codebuddy -p --output-format json` (`stdin`) | No `-y` | `-y` | Yes (`--resume` / `-c`) | Auto-detects `codebuddy` / `cbc` |
-| `agy` | Antigravity CLI | `agy --output-format json --disable-slash-commands ... -p <prompt>` | Headless auto-deny (no write flags) | `accept-edits` / `--dangerously-skip-permissions` | Yes (`--resume` / `-c`) | Defaults to `gemini-4-neon-medium`; supports Antigravity's Gemini and Claude/GPT pools via `model` |
-| `ollama` | Local Ollama | `POST /api/generate` (`stream: false, think: false`) | Inherently read-only | Read-only only | No | Loopback-only by default; defaults to official `qwen3.5:9b`; enforces official models (no `/`) and `<= 6.6 GB` fail-closed via `/api/tags` |
+<p align="center">
+  <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a>
+</p>
 
 ---
 
-## MCP Tools Reference
+## Overview
 
-### 1. `list_clis`
-Detects all 13 backends, their resolved binary paths, and `supports_resume` status.
-- `include_version` (`boolean`, optional, default `false`): Probes each installed CLI with `--version` / `version`.
+**AI CLI Bridge** unifies **13 cloud and local AI CLIs** behind a single, zero-dependency MCP server (`server/index.mjs`) supporting both **stdio** and **Streamable HTTP** transports. Call any installed CLI from Antigravity, Claude Code, Codex, Gemini CLI, OpenCode, or Cursor for single queries, parallel multi-model code reviews, multi-turn session resume, and 3-round AI roundtable discussions.
 
-### 2. `check_cli`
-Runs a quick version/runnability check on a single backend.
-- `cli` (`string`, required): One of the 13 supported CLI names.
+```mermaid
+flowchart LR
+    Host["MCP Host (Antigravity / Claude Code / Codex / Cursor)"]
+    Bridge["ai-cli-bridge (Node.js Zero-Dep MCP)"]
+    Cloud["12 Cloud AI CLIs (read-only default)"]
+    Local["Local Ollama (/api/chat · qwen3.5:9b)"]
 
-### 3. `ask_cli`
-Runs a single non-interactive prompt against one backend and returns structured JSON (`ok`, `exit_code`, `duration_ms`, `session_id`, `response`).
-- `cli` (`string`, required)
-- `prompt` (`string`, required)
-- `cwd` (`string`, optional): Working directory for repository-aware CLIs.
-- `permission_mode` (`"read-only" | "workspace-write" | "full-access"`, optional, default `"read-only"`)
-- `model` (`string`, optional): Override model (e.g. `o3`, `claude-sonnet-5-5-medium`, `qwen3.5:9b`, `provider/model`).
-- `session_id` (`string`, optional): Resume a previous session ID, or `"latest"` for the most recent session in `cwd`.
-- `timeout_ms` (`integer`, optional, default `180000`, max `600000`)
-- `raw_output` (`boolean`, optional, default `false`): Include raw stdout/stderr snippets for debugging.
-
-Example arguments:
-```json
-{
-  "cli": "codex",
-  "prompt": "Review server/index.mjs for security edge cases.",
-  "cwd": "/path/to/repo",
-  "permission_mode": "read-only"
-}
+    Host -- "stdio / Streamable HTTP" --> Bridge
+    Bridge --> Cloud
+    Bridge --> Local
 ```
 
-### 4. `compare_clis`
-Queries 2–13 backends in parallel using `Promise.allSettled` (one failure never breaks the batch).
-- `clis` (`string[]`, required, 2–13 unique CLI names)
-- `prompt` (`string`, required)
-- `cwd` (`string`, optional)
-- `permission_mode` (`string`, optional, default `"read-only"`)
-- `models` (`Record<string, string>`, optional): Per-CLI model overrides, e.g. `{ "agy": "claude-sonnet-5-5-medium", "codex": "o3" }`.
-- `timeout_ms` (`integer`, optional, default `180000`)
+### Why AI CLI Bridge?
+
+- **Zero dependencies**: Single-file pure Node.js standard library — no `npm install`, < 80 ms cold start.
+- **Dual transports**: Default portless **stdio** for local hosts, or **Streamable HTTP** (`--http`) with Bearer token & Origin protection.
+- **Universal multi-turn resume**: All 13 backends support `session_id` (native CLI resume or bounded in-memory session state) plus parallel `session_ids` in `compare_clis`.
+- **Hardened by default**: `permission_mode: "read-only"` across every backend, strict argument allowlists against `cmd.exe` & option (`-`) injection, process-tree timeout cleanup, and fail-closed Ollama size/official checks.
 
 ---
 
-## Built-in Workflows (Antigravity Plugin)
+## Quick Start
 
-When installed as an Antigravity plugin, `ai-cli-bridge` also bundles:
-1. **Smart Routing Rules (`rules/AGENTS.md`)**:
-   - Complex code review, architecture trade-offs, and tough debugging → defaults to `codex`.
-   - Lightweight mechanical text tasks (translation, simple formatting) → local `ollama` (`qwen3.5:9b`, official models `<= 6 GB`), keeping high-judgment writing/polishing/summarization on the main model.
-   - `agy` calls → defaults to `gemini-4-neon-medium` and asks before switching to Antigravity's Claude/GPT pool.
-2. **Dual-Track Async Delegation (`skills/ai-cli-bridge/SKILL.md`)**:
-   - Launches a lightweight background subagent (`Model: "flash"` with MCP access) to wait for slower external CLIs while the main thread keeps coding.
-3. **3-Round Multi-AI Roundtable Meeting Template (`skills/ai-cli-bridge/SKILL.md`)**:
-   - **Pre-flight quota reminder**: States estimated calls (`N participants × 3 rounds`) before starting.
-   - **Round 1**: Blind independent positions via `compare_clis`.
-   - **Round 2**: Cross-critique via `ask_cli` with `session_id` resume.
-   - **Round 3**: Convergence & final vote → Chair synthesizes structured minutes.
-   - **Dropout resilience**: Automatically marks quota-exhausted / 429 / offline models without blind retries and continues gracefully with remaining participants.
+### Prerequisites
 
----
+- **Node.js >= 18**
+- At least one supported AI CLI installed (or local **Ollama** running)
 
-## Installation
+### Option 1: Antigravity Plugin (MCP + Skill + Rules)
 
-### 1. Antigravity (Full Plugin: MCP + Skill + Rules)
+Clone directly into Antigravity's plugins directory — no restart required:
 
-Clone directly into Antigravity's plugins directory (Antigravity automatically discovers `plugin.json` and launches `server/index.mjs` from the plugin root):
-
-**macOS / Linux:**
 ```bash
+# macOS / Linux
 git clone https://github.com/linuxlemon256/ai-cli-bridge.git ~/.gemini/config/plugins/ai-cli-bridge
 ```
 
-**Windows (PowerShell):**
 ```powershell
+# Windows (PowerShell)
 git clone https://github.com/linuxlemon256/ai-cli-bridge.git "$HOME\.gemini\config\plugins\ai-cli-bridge"
 ```
 
-### 2. Other AI CLIs & MCP Clients (Standalone MCP Server)
+### Option 2: Standalone MCP Server (Other CLIs & Clients)
 
-Clone to any permanent directory (no `.gemini` folder required):
+Clone to any permanent folder (no `.gemini` directory needed):
 
 ```bash
 git clone https://github.com/linuxlemon256/ai-cli-bridge.git ~/tools/ai-cli-bridge
 ```
 
-Replace `/path/to/ai-cli-bridge/server/index.mjs` below with your actual absolute path (e.g. `C:/tools/ai-cli-bridge/server/index.mjs` on Windows).
+Register `server/index.mjs` using its **absolute path** in your client:
 
-#### Claude Code
+<details>
+<summary><strong>Claude Code / Codex CLI / Gemini CLI (one-line commands)</strong></summary>
+
 ```bash
+# Claude Code
 claude mcp add ai-cli-bridge -- node /path/to/ai-cli-bridge/server/index.mjs
-```
 
-#### Codex CLI
-```bash
+# Codex CLI
 codex mcp add ai-cli-bridge -- node /path/to/ai-cli-bridge/server/index.mjs
-```
 
-#### Gemini CLI
-```bash
+# Gemini CLI
 gemini mcp add ai-cli-bridge node /path/to/ai-cli-bridge/server/index.mjs
 ```
 
-#### OpenCode
-Add to your `opencode.json`:
+</details>
+
+<details>
+<summary><strong>OpenCode (<code>opencode.json</code>)</strong></summary>
+
 ```json
 {
   "mcp": {
@@ -156,8 +109,11 @@ Add to your `opencode.json`:
 }
 ```
 
-#### Grok Build / dsh-tui / Cursor / Claude Desktop / Windsurf / Any Standard MCP Client
-Add to your client's `mcpServers` JSON configuration:
+</details>
+
+<details>
+<summary><strong>Cursor / Claude Desktop / Windsurf / Grok / dsh-tui (standard <code>mcpServers</code>)</strong></summary>
+
 ```json
 {
   "mcpServers": {
@@ -169,23 +125,20 @@ Add to your client's `mcpServers` JSON configuration:
 }
 ```
 
-> **Tip (Avoid Self-Recursion):** When registering `ai-cli-bridge` inside a CLI (e.g., Claude Code), use it to call *other* backends (`codex`, `gemini`, `ollama`, etc.) rather than invoking itself recursively.
+</details>
 
----
+> **Avoid self-recursion:** When registered inside a CLI (e.g., Claude Code), use `ai-cli-bridge` to call *other* backends rather than invoking the same CLI recursively.
 
-## HTTP MCP Mode (Streamable HTTP)
-
-Start the HTTP MCP server from the project directory:
+### Option 3: Streamable HTTP Mode
 
 ```bash
 node server/index.mjs --http
+# Endpoint: http://127.0.0.1:3845/mcp (POST JSON-RPC 2.0)
+# Health:   http://127.0.0.1:3845/healthz
 ```
 
-- Default endpoint: `http://127.0.0.1:3845/mcp` (`POST` JSON-RPC 2.0; returns `202 Accepted` for notifications).
-- Health check: `GET http://127.0.0.1:3845/healthz`.
-- Non-loopback binds (`--host 0.0.0.0`) **require** `AI_CLI_BRIDGE_HTTP_TOKEN` (enforced via `Authorization: Bearer <token>` with `crypto.timingSafeEqual`). Always place a reverse proxy with HTTPS in front of any remote bind.
+For non-loopback binds (e.g., `--host 0.0.0.0`), `AI_CLI_BRIDGE_HTTP_TOKEN` is **required** (`Authorization: Bearer <token>` verified with `crypto.timingSafeEqual`). Always terminate HTTPS at a reverse proxy for remote access.
 
-Example HTTP MCP client configuration:
 ```json
 {
   "mcpServers": {
@@ -199,15 +152,84 @@ Example HTTP MCP client configuration:
   }
 }
 ```
-*(Omit `headers` for a loopback server without a token.)*
 
 ---
 
-## Configuration & Environment Variables
+## Supported Backends (13)
 
-| Option / Env Var | Default | Description |
+| `cli` | Backend | Default (`read-only`) | Multi-Turn Resume | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| `claude` | Claude Code | `--permission-mode plan` | Native (`--resume` / `-c`) | `-p --output-format json` (`stdin`) |
+| `codex` | Codex CLI | `--sandbox read-only` | Native (`exec resume --all`) | `codex exec --skip-git-repo-check --json -` |
+| `gemini` | Gemini CLI | `--approval-mode plan` | Native (`--resume`) | `--skip-trust -p "" -o json` (`stdin`) |
+| `dsh-tui` | DeepSeek Harness | `--permission-mode read-only` | Native (`--session-id`) | `dsh --profile headless --json` |
+| `opencode` | OpenCode CLI | No `--auto` | Native (`-s` / `-c`) | `run --format json -f <tmpfile>` |
+| `grok` | Grok Build CLI | `--permission-mode plan` | Native (`-r` / `-c`) | `--prompt-file <tmpfile> --output-format json` |
+| `qodercn` | Qoder CN CLI | No `--yolo` | Native (`--resume` / `-c`) | Auto-detects `qoderclicn` / `qodercn` / `qodercli` / `qoder` |
+| `minimax` | MiniMax Code | `--permission off` | Native (`--session` / `--continue`) | `mcode exec --input - --output-format json` |
+| `kimi` | Kimi Code | `--plan` | Native (`-S` / `-c`) | `kimi -p <prompt> --output-format stream-json` |
+| `copilot` | GitHub Copilot CLI | No tool-approval flags | Bridge context replay | `copilot -s` (`stdin`) |
+| `codebuddy` | Tencent CodeBuddy | No `-y` | Native (`--resume` / `-c`) | Auto-detects `codebuddy` / `cbc` |
+| `agy` | Antigravity CLI | Headless auto-deny | Native (`--resume` / `-c`) | Defaults to `gemini-4-neon-medium`; supports Gemini & Claude/GPT pools |
+| `ollama` | Local Ollama | Read-only only | Bridge LRU (`/api/chat`) | Loopback-only; defaults to official `qwen3.5:9b` (`<= 6.6 GB` fail-closed) |
+
+---
+
+## MCP Tools Reference
+
+| Tool | Purpose | Key Parameters |
 | :--- | :--- | :--- |
-| `--http` / `AI_CLI_BRIDGE_TRANSPORT=http` | `stdio` | Switch transport from stdio to Streamable HTTP |
+| `list_clis` | List all 13 backends, resolved binary paths, and `supports_resume` | `include_version` (`boolean`, default `false`) |
+| `check_cli` | Verify a single CLI is runnable via its version command | `cli` *(required)* |
+| `ask_cli` | Run a non-interactive prompt against one backend | `cli`, `prompt`, `cwd`, `permission_mode`, `model`, `session_id`, `timeout_ms`, `raw_output` |
+| `compare_clis` | Query 2–13 backends in parallel (`Promise.allSettled`) | `clis`, `prompt`, `cwd`, `permission_mode`, `models`, `session_ids`, `timeout_ms` |
+
+<details>
+<summary><strong>Example <code>ask_cli</code> &amp; <code>compare_clis</code> payloads</strong></summary>
+
+```json
+// ask_cli
+{
+  "cli": "codex",
+  "prompt": "Review server/index.mjs for security edge cases.",
+  "cwd": "/path/to/repo",
+  "permission_mode": "read-only"
+}
+```
+
+```json
+// compare_clis (with parallel multi-turn resume)
+{
+  "clis": ["codex", "claude", "qodercn"],
+  "prompt": "Round 2: critique your peers' proposals and refine your stance.",
+  "session_ids": {
+    "codex": "01a2...",
+    "claude": "58b4...",
+    "qodercn": "4819..."
+  },
+  "permission_mode": "read-only"
+}
+```
+
+</details>
+
+---
+
+## Built-in Antigravity Workflows
+
+When installed as an Antigravity plugin, three opinionated workflows activate automatically:
+
+1. **Proactive Routing (`rules/AGENTS.md`)**: Defaults complex code reviews, architecture trade-offs, and tough debugging to `codex`; routes lightweight mechanical translation/formatting to local `ollama` (`qwen3.5:9b`); prompts before switching `agy` to Antigravity's Claude/GPT pool.
+2. **Dual-Track Async Delegation (`skills/ai-cli-bridge/SKILL.md`)**: Offloads slower external CLI calls to a lightweight background subagent (`Model: "flash"`) so the main thread keeps coding without blocking.
+3. **3-Round Multi-AI Roundtable (`skills/ai-cli-bridge/SKILL.md`)**: Pre-flight quota reminder → Round 1 blind positions → Round 2 cross-critique via `session_id` → Round 3 convergence & Chair minutes, with automatic 429/dropout resilience.
+
+---
+
+## Configuration
+
+| Flag / Environment Variable | Default | Description |
+| :--- | :--- | :--- |
+| `--http` / `AI_CLI_BRIDGE_TRANSPORT=http` | `stdio` | Enable Streamable HTTP transport |
 | `--host <addr>` / `AI_CLI_BRIDGE_HTTP_HOST` | `127.0.0.1` | HTTP bind host (non-loopback requires token) |
 | `--port <num>` / `AI_CLI_BRIDGE_HTTP_PORT` | `3845` | HTTP bind port |
 | `AI_CLI_BRIDGE_HTTP_TOKEN` | *(unset)* | Require `Authorization: Bearer <token>` on all HTTP endpoints |
@@ -218,21 +240,40 @@ Example HTTP MCP client configuration:
 
 ## Security & Data Boundaries
 
-- **Trusted local clients only**: This server trusts the local MCP client that spawns or connects to it; `permission_mode` defaults to `read-only`, while `workspace-write` / `full-access` are caller-controlled opt-ins.
-- **Cloud vs. local data flow**: Cloud CLIs transmit prompts (and workspace files when `cwd` is passed) to their configured upstream APIs; `ollama` stays strictly on loopback unless `AI_CLI_BRIDGE_ALLOW_REMOTE_OLLAMA=1` is set.
-- **Injection & temp file defenses**: `model` and `session_id` must start with alphanumeric characters and match strict allowlists; Windows `.cmd` invocations reject shell metacharacters and use `windowsVerbatimArguments: true`; temp prompt files (`grok`, `opencode`) live in `os.tmpdir()` and are deleted in `finally`.
+- **Trusted local clients only**: Caller controls `permission_mode` (`read-only` default; `workspace-write` and `full-access` are explicit opt-ins).
+- **Cloud vs. local data flow**: Cloud CLIs send prompts (and workspace context when `cwd` is passed) to their configured upstream providers; `ollama` stays strictly on loopback with redirects disabled unless explicitly opted out.
+- **Hardened execution**: Strict alphanumeric-leading allowlists on `model`/`session_id`, `windowsVerbatimArguments: true` with shell metacharacter blocking for Windows `.cmd` shims, 2 MB stream cap, async `stdin` EPIPE guard, and `os.tmpdir()` temp files cleaned in `finally`.
+
+---
+
+## Project Structure
+
+```text
+ai-cli-bridge/
+├── plugin.json                    # Antigravity plugin manifest
+├── mcp_config.json                # Plugin stdio MCP registration
+├── server/
+│   └── index.mjs                  # Zero-dependency MCP server (stdio + Streamable HTTP)
+├── skills/ai-cli-bridge/SKILL.md  # Dual-track async & 3-round roundtable templates
+├── rules/AGENTS.md                # Proactive routing & quota discipline rules
+├── assets/logo.svg                # Plugin icon
+├── README.md / README.zh-CN.md    # Bilingual documentation
+└── LICENSE                        # MIT License
+```
 
 ## Troubleshooting
 
-- **CLI shows `installed: false`**: Run `list_clis` and verify the CLI is installed in your `PATH` or its standard home directory (e.g. `~/.grok/bin`, `~/.qoder-cn/bin/qoderclicn`, `~/.kimi-code/bin`, `~/.minimax-code`).
-- **Ollama fails with size/official error**: Only official library models (without `/` prefix) `<= 6.6 GB` are allowed by default (e.g. `qwen3.5:9b`). Ensure `ollama serve` is running locally.
-- **Updates not taking effect in Antigravity**: Toggle the `ai-cli-bridge` plugin off and back on in Antigravity's Customizations page to restart the persistent MCP server process.
+- **Backend shows `installed: false`**: Verify the CLI is in `PATH` or its standard install directory (`~/.grok/bin`, `~/.qoder-cn/bin/qoderclicn`, `~/.kimi-code/bin`, `~/.minimax-code`).
+- **Ollama rejected**: Only official library models (no `/` prefix) `<= 6.6 GB` are allowed by default; confirm `ollama serve` is running.
+- **Updates not reflected in Antigravity**: Toggle `ai-cli-bridge` off and on once in Antigravity's Customizations page to restart the persistent MCP server.
 
 ## Uninstall
 
-- **Antigravity**: Disable or uninstall from the Customizations page, or remove `~/.gemini/config/plugins/ai-cli-bridge`.
-- **Other CLIs / Clients**: Remove the `ai-cli-bridge` MCP entry (e.g. `claude mcp remove ai-cli-bridge` / `codex mcp remove ai-cli-bridge`) and delete the cloned folder.
+- **Antigravity**: Disable or uninstall from the Customizations page, or delete `~/.gemini/config/plugins/ai-cli-bridge`.
+- **Other clients**: Remove the `ai-cli-bridge` MCP entry (e.g., `claude mcp remove ai-cli-bridge`) and delete the cloned folder.
 
-## License
+## Contributing & License
 
-[MIT](./LICENSE)
+Issues and Pull Requests are welcome! Please keep `server/index.mjs` zero-dependency and `read-only` by default.
+
+Licensed under the [MIT License](./LICENSE).
